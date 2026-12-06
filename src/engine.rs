@@ -1,0 +1,421 @@
+//! Blue's worker: watches the League client and the running game, and turns what it sees into a view for the menu and short notices.
+use crate::builds::{self, opgg_position, Build};
+use crate::coach::{Coach, Profile};
+use crate::data::Data;
+use crate::game::Snapshot;
+use crate::img::Icon;
+use crate::lcu::{ChampSelect, Lcu};
+use crate::settings::Settings;
+use crate::timers::{self, Announcer};
+use crate::voice::Say;
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind { Objective, Item, Coach, Spike, Skill, Info }
+
+#[derive(Clone, Debug)]
+pub struct Notice { pub text: String, pub kind: Kind, pub icons: Vec<Icon> }
+
+/// What the window asks the worker to put in the client.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Cmd { Runes(usize), Items, Spells }
+
+#[derive(Clone, Debug, Default)]
+pub struct View {
+    pub champ_key: u32,
+    pub champ: String,
+    pub position: String,
+    pub locked: bool,
+    pub build: Option<Build>,
+    /// Matchups as (Data Dragon id, name, the player's win rate).
+    pub hard: Vec<(String, String, f32)>,
+    pub easy: Vec<(String, String, f32)>,
+    /// The enemy most likely in the player's lane, and the player's win rate against them when known.
+    pub lane_enemy: Option<(String, String, Option<f32>)>,
+    /// Before the player picks: champions that beat the likely lane opponent, with their win rate against it.
+    pub picks: Vec<(String, String, f32)>,
+    pub champ_id: String,
+    /// Allies (champion key, LCU position) and enemy champion keys, for the draft analysis.
+    pub allies: Vec<(u32, String)>,
+    pub enemies: Vec<u32>,
+    pub mates: Vec<crate::lcu::Mate>,
+    /// The same build from Lolalytics, to compare with OP.GG.
+    pub lola: Option<Build>,
+}
+
+impl View {
+    /// Every picture the menu shows for this view.
+    pub fn icons(&self, d: &Data) -> Vec<Icon> {
+        let mut v = vec![Icon::Champ(self.champ_id.clone())];
+        if let Some(b) = &self.build {
+            if let Some(r) = &b.runes { for id in [r.perks.first().copied().unwrap_or(0), r.sub] { if let Some(p) = d.rune_icons.get(&id) { v.push(Icon::Rune(p.clone())); } } }
+            v.extend(b.spells.iter().filter_map(|s| d.spell_ids.get(s)).map(|s| Icon::Spell(s.clone())));
+            v.extend(b.starters.iter().chain(&b.core).chain(b.boots.iter()).map(|&i| Icon::Item(i)));
+        }
+        v.extend(self.hard.iter().chain(&self.easy).chain(&self.picks).map(|m| Icon::Champ(m.0.clone())));
+        if let Some(l) = &self.lane_enemy { v.push(Icon::Champ(l.0.clone())); }
+        v.retain(|i| !matches!(i, Icon::Champ(c) if c.is_empty()));
+        v
+    }
+}
+
+#[derive(Default)]
+pub struct State {
+    pub settings: Settings,
+    pub status: String,
+    pub data: Option<Arc<Data>>,
+    pub tier: String,
+    pub view: Option<View>,
+    pub timers: Vec<(String, f32)>,
+    pub game_time: Option<f32>,
+    /// The last read of the running game, for the live scoreboard.
+    pub live: Option<Snapshot>,
+    pub notices: VecDeque<Notice>,
+    /// This game's notices, newest first, for the game page.
+    pub recent: VecDeque<Notice>,
+    pub tiers: std::collections::HashMap<String, Vec<crate::library::TierRow>>,
+    pub details: std::collections::HashMap<String, crate::library::ChampDetail>,
+    pub builds: std::collections::HashMap<String, Build>,
+    /// Duo synergies by "champ-POSITION-tier": (champion key, position, games, win rate).
+    pub synergies: std::collections::HashMap<String, Vec<(u32, String, u32, f32)>>,
+    pub profile: Option<crate::library::Profile>,
+    pub recap: Option<crate::recap::Recap>,
+    /// In game: the item plan and what to buy now; samples (time, our item value, theirs, the player's CS).
+    pub shop: Option<(Vec<crate::shop::Step>, crate::shop::Advice)>,
+    pub series: Vec<(f32, u32, u32, u32)>,
+    pub friends: Option<Vec<crate::library::Friend>>,
+    /// Teammates in champion select, by puuid.
+    pub mates: std::collections::HashMap<String, crate::library::Ally>,
+    pub friend_profiles: std::collections::HashMap<String, crate::library::Profile>,
+    pub patch: Option<((u32, u32), Vec<crate::library::PatchEntry>)>,
+    /// Finished games opened from the history: all ten players.
+    pub game_details: std::collections::HashMap<u64, Vec<crate::library::Line>>,
+    pub timelines: std::collections::HashMap<u64, crate::library::Timeline>,
+    /// In-game scouting: each player's solo rank by Riot ID (inner None: unranked).
+    pub scout: std::collections::HashMap<String, Option<crate::library::RankLine>>,
+    pub loading: std::collections::HashSet<String>,
+    /// Loads that failed, and when: retried after 30 s, not on every redraw.
+    pub failed: std::collections::HashMap<String, Instant>,
+    pub info: String,
+    /// A newer Blue published on GitHub, found at startup.
+    pub update: Option<String>,
+}
+
+pub type Shared = Arc<Mutex<State>>;
+
+/// The UI's hidden window, poked when there is something new to show.
+pub static UI: AtomicIsize = AtomicIsize::new(0);
+pub const WM_WAKE: u32 = 0x8001;
+
+pub fn wake() {
+    use windows::Win32::{Foundation::*, UI::WindowsAndMessaging::PostMessageW};
+    let h = UI.load(Ordering::Relaxed);
+    if h != 0 { unsafe { let _ = PostMessageW(HWND(h as _), WM_WAKE, WPARAM(0), LPARAM(0)); } }
+}
+
+fn lock(s: &Shared) -> std::sync::MutexGuard<'_, State> { s.lock().unwrap_or_else(|e| e.into_inner()) }
+
+pub fn notify(s: &Shared, voice: &Sender<Say>, text: String, kind: Kind, icons: Vec<Icon>) {
+    // Pictures first, so the card shows them from its first frame.
+    let version = lock(s).data.as_ref().map(|d| d.version.clone()).unwrap_or_default();
+    for i in &icons { i.fetch(&version); }
+    let mut st = lock(s);
+    let set = st.settings.clone();
+    log(&text);
+    if set.muted { return; }
+    if set.voice && kind != Kind::Info { let _ = voice.send(Say::Line(text.clone())); }
+    let n = Notice { text, kind, icons };
+    if kind != Kind::Info { st.recent.push_front(n.clone()); st.recent.truncate(12); }
+    if set.overlay || kind == Kind::Info { st.notices.push_back(n); }
+    drop(st);
+    wake();
+}
+
+/// One line per notice in %APPDATA%\Blue\blue.log, emptied at each start: what Blue said, for checking and for help.
+pub fn log(line: &str) {
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(crate::net::dir().join("blue.log")) { let _ = writeln!(f, "{line}"); }
+}
+
+/// Runs `fetch` on its own thread unless the same `key` is loading or failed in the last 30 s; `put` stores the result.
+pub fn spawn_load<T: Send + 'static>(s: &Shared, key: String, fetch: impl FnOnce() -> Option<T> + Send + 'static, put: impl FnOnce(&mut State, T) + Send + 'static) {
+    {
+        let mut st = lock(s);
+        if st.failed.get(&key).map(|t| t.elapsed() < Duration::from_secs(30)).unwrap_or(false) || !st.loading.insert(key.clone()) { return; }
+    }
+    let s = s.clone();
+    std::thread::spawn(move || {
+        let r = fetch();
+        let mut st = lock(&s);
+        st.loading.remove(&key);
+        match r { Some(v) => { st.failed.remove(&key); put(&mut st, v); } None => { st.failed.insert(key, Instant::now()); } }
+        drop(st);
+        wake();
+    });
+}
+
+fn set_status(s: &Shared, text: &str) {
+    let mut st = lock(s);
+    if st.status != text { st.status = text.to_string(); drop(st); log(&format!("[état] {text}")); wake(); }
+}
+
+fn live_url() -> String { std::env::var("BLUE_LIVE").unwrap_or_else(|_| "https://127.0.0.1:2999/liveclientdata/allgamedata".into()) }
+
+fn live() -> Option<serde_json::Value> {
+    let r = crate::net::local().get(&live_url()).call().ok()?;
+    serde_json::from_str(&r.into_string().ok()?).ok()
+}
+
+fn phase_fr(p: &str) -> &'static str {
+    match p {
+        "Lobby" => "Client ouvert · salon", "Matchmaking" => "Recherche de partie…", "ReadyCheck" => "Partie trouvée !", "ChampSelect" => "Sélection des champions",
+        "GameStart" | "InProgress" | "Reconnect" => "Chargement de la partie…", "WaitingForStats" | "PreEndOfGame" | "EndOfGame" => "Fin de partie", _ => "Client ouvert",
+    }
+}
+
+/// The menu's view for a champion select, from public stats only.
+pub fn select_view(d: &Data, cs: &ChampSelect) -> View {
+    let mut v = View { locked: cs.locked, allies: cs.allies.clone(), enemies: cs.enemies.clone(), mates: cs.mates.clone(), ..Default::default() };
+    let tier = builds::BUILD_TIER;
+    let mut pos = opgg_position(&cs.position).to_string();
+    let mine = d.champ_by_key(cs.my_champ).cloned();
+    if let Some(c) = &mine {
+        v.champ_key = c.key;
+        v.champ = c.name.clone();
+        v.champ_id = c.id.clone();
+        if cs.mode == "ARAM" {
+            // ARAM: one build per champion, no lanes, so no lane opponent either.
+            v.build = builds::fetch_aram(&c.id, &d.version);
+            v.position = "aram".into();
+            if let Some(b) = &v.build {
+                let r = b.reliable();
+                v.hard = r.iter().take(3).filter_map(|m| d.champ_by_key(m.key).map(|c| (c.id.clone(), c.name.clone(), m.win_rate))).collect();
+                v.easy = r.iter().rev().take(3).filter_map(|m| d.champ_by_key(m.key).map(|c| (c.id.clone(), c.name.clone(), m.win_rate))).collect();
+            }
+            return v;
+        }
+        v.build = builds::fetch(&c.id, if pos.is_empty() { "" } else { &pos }, tier, &d.version);
+        if pos.is_empty() { pos = v.build.as_ref().map(|b| b.main_position.to_ascii_lowercase()).unwrap_or_default(); }
+        v.lola = builds::lolalytics(&c.id, &pos, tier, &d.version);
+        if let Some(b) = &v.build {
+            let r = b.reliable();
+            v.hard = r.iter().take(3).filter_map(|m| d.champ_by_key(m.key).map(|c| (c.id.clone(), c.name.clone(), m.win_rate))).collect();
+            v.easy = r.iter().rev().take(3).filter_map(|m| d.champ_by_key(m.key).map(|c| (c.id.clone(), c.name.clone(), m.win_rate))).collect();
+        }
+    }
+    v.position = pos.clone();
+    if !pos.is_empty() {
+        for &e in &cs.enemies {
+            let Some(ec) = d.champ_by_key(e) else { continue };
+            let Some(eb) = builds::fetch(&ec.id, &pos, tier, &d.version) else { continue };
+            if !eb.main_position.eq_ignore_ascii_case(&pos) { continue; }
+            let wr = v.build.as_ref().and_then(|b| b.against(e)).map(|m| m.win_rate);
+            v.lane_enemy = Some((ec.id.clone(), ec.name.clone(), wr));
+            if !cs.locked {
+                v.picks = eb.reliable().iter().take(3).filter_map(|m| d.champ_by_key(m.key).map(|c| (c.id.clone(), c.name.clone(), 1. - m.win_rate))).collect();
+            }
+            break;
+        }
+    }
+    v
+}
+
+struct Game {
+    announcer: Announcer, coach: Coach, build: Option<Build>, build_tried: bool, seen: u64, logged_me: bool, fetched: std::collections::HashSet<Icon>,
+    /// Shop assistant memory: alive last tick, items already announced as affordable, since when the next one is.
+    was_dead: bool, finish_said: std::collections::HashSet<u32>, can_finish_since: Option<f32>, last_level: u32, next_sample: f32,
+}
+
+pub fn run(s: Shared, cmds: Receiver<Cmd>, voice: Sender<Say>) {
+    let data = loop {
+        set_status(&s, "Téléchargement des données de jeu…");
+        if let Some(d) = Data::load() { break Arc::new(d); }
+        set_status(&s, "Pas de connexion : nouvel essai dans 30 s");
+        std::thread::sleep(Duration::from_secs(30));
+    };
+    lock(&s).data = Some(data.clone());
+    // Every picture the pages show, fetched quietly now so they open complete later; paused during games.
+    {
+        let mut icons: Vec<Icon> = data.champs.keys().map(|c| Icon::Champ(c.clone())).collect();
+        icons.extend(data.items.iter().filter(|(_, i)| i.shop).map(|(k, _)| Icon::Item(*k)));
+        icons.extend(data.spell_ids.values().map(|s| Icon::Spell(s.clone())));
+        icons.extend(data.rune_icons.values().map(|r| Icon::Rune(r.clone())));
+        let watch = s.clone();
+        crate::img::prefetch(icons, data.version.clone(), move || lock(&watch).game_time.is_some());
+    }
+    let mut game: Option<Game> = None;
+    let mut lcu: Option<Lcu> = None;
+    let mut select_key = String::new();
+    let mut imported = String::new();
+    let mut tier_at = Instant::now() - Duration::from_secs(3600);
+    let mut refresh_at: Option<Instant> = None;
+    loop {
+        let mut pause = Duration::from_secs(2);
+        if let Some(snap) = live().as_ref().and_then(Snapshot::parse) {
+            pause = Duration::from_secs(1);
+            if game.is_none() { let mut st = lock(&s); st.recent.clear(); st.series.clear(); st.shop = None; }
+            let g = game.get_or_insert_with(|| Game { announcer: Announcer::default(), coach: Coach::default(), build: None, build_tried: false, seen: 0, logged_me: false, fetched: Default::default(), was_dead: false, finish_said: Default::default(), can_finish_since: None, last_level: 0, next_sample: 0. });
+            let me = snap.my().cloned();
+            if !g.build_tried {
+                g.build_tried = true;
+                // The champion select build is reused when it is the same champion; else the game's own role is asked.
+                let from_select = lock(&s).view.as_ref().and_then(|v| v.build.clone()).filter(|b| me.as_ref().map(|m| b.champ == m.champ).unwrap_or(false));
+                let tier = lock(&s).tier.clone();
+                let _ = tier;
+                g.build = from_select.or_else(|| me.as_ref().and_then(|m| if snap.mode == "ARAM" { builds::fetch_aram(&m.champ, &data.version) } else { builds::fetch(&m.champ, &m.position, builds::BUILD_TIER, &data.version) }));
+                // Without a champion select seen (Blue started mid-game), the menu still gets this champion's build.
+                if let (Some(m), Some(b)) = (&me, &g.build) {
+                    let mut st = lock(&s);
+                    if st.view.as_ref().map(|v| v.champ_id != m.champ).unwrap_or(true) {
+                        st.view = Some(View { champ_id: m.champ.clone(), champ: data.champ_name(&m.champ), champ_key: data.champs.get(&m.champ).map(|c| c.key).unwrap_or(0), position: builds::opgg_position(&m.position).into(), locked: true, build: Some(b.clone()), ..Default::default() });
+                    }
+                }
+            }
+            // Every event name once, to check the names Riot really sends (HordeKill, InhibKilled...).
+            for ev in snap.events.iter().filter(|ev| ev.id >= g.seen) { log(&format!("[événement] {} à {} tueur={:?} dragon={:?} inhib={:?}", ev.name, timers::clock(ev.time), ev.killer, ev.dragon, ev.inhib)); }
+            g.seen = snap.events.iter().map(|ev| ev.id + 1).max().unwrap_or(g.seen);
+            if !g.logged_me { g.logged_me = true; log(&format!("[partie] moi={:?} mode={} build={}", me.as_ref().map(|m| (&m.champ, &m.position, &m.team)), snap.mode, g.build.is_some())); }
+            // Portraits and item pictures for the live scoreboard, each downloaded once.
+            let wanted: Vec<Icon> = snap.players.iter().flat_map(|p| std::iter::once(Icon::Champ(p.champ.clone())).chain(p.items.iter().map(|&i| Icon::Item(i))))
+                .chain(g.build.iter().flat_map(|b| b.core.iter().map(|&i| Icon::Item(i)))).collect();
+            for i in wanted { if g.fetched.insert(i.clone()) { i.fetch(&data.version); } }
+            let up = timers::upcoming(&snap);
+            {
+                let mut st = lock(&s);
+                st.status = format!("En partie · {}", timers::clock(snap.time));
+                st.game_time = Some(snap.time);
+                st.timers = up.iter().filter(|o| o.ours.is_none()).take(3).map(|o| (o.label.clone(), o.at)).collect();
+                st.live = Some(snap.clone());
+            }
+            let set = lock(&s).settings.clone();
+            // Dragons, Baron and the rest exist on Summoner's Rift only.
+            let rift = snap.mode == "CLASSIC";
+            if !rift { lock(&s).timers.clear(); }
+            if set.timers && rift { for line in g.announcer.due(&snap) { notify(&s, &voice, line, Kind::Objective, Vec::new()); } } else { g.announcer.due(&snap); }
+            let profile = Profile { tier: lock(&s).tier.clone() };
+            // Ranked focus: objectives only, no advice at all.
+            let tips = if set.focus { Vec::new() } else { g.coach.tips(&snap, &data, &profile) };
+            for t in tips {
+                let kind = if t.key.starts_with("opp") || t.key.starts_with("myitem") { Kind::Spike }
+                    else if ["cs", "vision"].iter().any(|p| t.key.starts_with(p)) { Kind::Coach } else { Kind::Item };
+                let on = match kind { Kind::Item => set.items, _ => set.coaching };
+                if on { notify(&s, &voice, t.text, kind, t.icons); }
+            }
+            // The shop assistant: the plan, what to buy now; announced on death (shop open) and when the next item becomes affordable.
+            if let (Some(b), Some(me)) = (g.build.as_ref(), snap.my().cloned()) {
+                let plan = crate::shop::plan(&data, &snap, b);
+                let advice = crate::shop::advise(&data, &plan, &me.items, snap.gold as u32);
+                if set.items && !set.focus {
+                    if let Some(a) = &advice {
+                        let icons: Vec<Icon> = if a.finish { vec![Icon::Item(a.target)] } else { a.buy.iter().chain(std::iter::once(&a.target)).map(|&i| Icon::Item(i)).collect() };
+                        if me.dead && !g.was_dead && (a.finish || !a.buy.is_empty()) { notify(&s, &voice, crate::shop::sentence(&data, a, snap.gold as u32), Kind::Item, icons.clone()); }
+                        // Alive with enough gold for 20 s: once per item, the player picks when to go back.
+                        if a.finish && !me.dead {
+                            let since = *g.can_finish_since.get_or_insert(snap.time);
+                            if snap.time - since >= 20. && g.finish_said.insert(a.target) { notify(&s, &voice, crate::shop::sentence(&data, a, snap.gold as u32), Kind::Item, icons); }
+                        } else { g.can_finish_since = None; }
+                    }
+                }
+                g.was_dead = me.dead;
+                // Skill order: one reminder per level, when a point is waiting.
+                if set.skills && !set.focus && snap.level > g.last_level {
+                    if let Some(k) = snap.skill_to_level(&b.skill_order) {
+                        g.last_level = snap.level;
+                        notify(&s, &voice, format!("Niveau {} : monte {k}.", snap.level), Kind::Skill, Vec::new());
+                    }
+                }
+                let mut st = lock(&s);
+                st.shop = advice.map(|a| (plan, a));
+            }
+            // Every 30 s: each team's item value and the player's CS, for the live charts.
+            if snap.time >= g.next_sample {
+                g.next_sample = snap.time + 30.;
+                let value = |team_mine: bool| -> u32 { let mine = snap.my_team().to_string(); snap.players.iter().filter(|p| (p.team == mine) == team_mine).flat_map(|p| p.items.iter()).map(|i| data.items.get(i).map(|x| x.gold).unwrap_or(0)).sum() };
+                let cs = snap.my().map(|m| m.cs).unwrap_or(0);
+                let mut st = lock(&s);
+                st.series.push((snap.time, value(true), value(false), cs));
+            }
+            wake();
+        } else {
+            if game.take().is_some() {
+                // The game just ended: a recap from its last read, and the profile refreshed a minute later (LP, history).
+                let mut st = lock(&s);
+                let recap = st.live.as_ref().and_then(|l| crate::recap::recap(l, &st.tier));
+                st.game_time = None; st.timers.clear(); st.live = None;
+                let ready = recap.is_some();
+                st.recap = recap;
+                drop(st);
+                if ready { info(&s, &voice, "Bilan de ta partie prêt dans Blue (Ctrl+Alt+M).".into()); }
+                refresh_at = Some(Instant::now() + Duration::from_secs(60));
+            }
+            if refresh_at.map(|t| Instant::now() >= t).unwrap_or(false) {
+                if let Some(p) = lcu.as_ref().and_then(crate::library::profile) { crate::recap::record_lp(&p.ranks); lock(&s).profile = Some(p); refresh_at = None; wake(); }
+            }
+            // A closed or restarted client changes port and password: reconnect whenever it stops answering.
+            if lcu.as_ref().map(|c| c.phase().is_empty()).unwrap_or(true) { lcu = Lcu::connect(); }
+            match &lcu {
+                None => set_status(&s, "En attente de League of Legends"),
+                Some(c) => {
+                    let phase = c.phase();
+                    {
+                        set_status(&s, phase_fr(&phase));
+                        if tier_at.elapsed() > Duration::from_secs(600) { lock(&s).tier = c.tier(); tier_at = Instant::now(); }
+                        if phase == "ChampSelect" {
+                            if let Some(cs) = c.champ_select() {
+                                let tier = lock(&s).tier.clone();
+                                let key = format!("{}-{}-{:?}-{}-{}", cs.my_champ, cs.position, cs.enemies, cs.locked, tier);
+                                if key != select_key {
+                                    select_key = key;
+                                    let v = select_view(&data, &cs);
+                                    log(&format!("[sélection] champ={} rôle={:?} rang={tier:?} verrouillé={} build={} face={:?} bons_choix={:?} ennemis={:?}", v.champ, v.position, v.locked, v.build.is_some(), v.lane_enemy, v.picks, cs.enemies));
+                                    lock(&s).view = Some(v.clone());
+                                    wake();
+                                    for i in v.icons(&data) { i.fetch(&data.version); }
+                                    wake();
+                                    let mark = format!("{}-{}", v.champ_key, v.position);
+                                    if v.locked && v.build.is_some() && imported != mark {
+                                        imported = mark;
+                                        let set = lock(&s).settings.clone();
+                                        if set.auto_runes { import(&s, c, &voice, Cmd::Runes(0)); }
+                                        if set.auto_items { import(&s, c, &voice, Cmd::Items); }
+                                        if set.auto_spells { import(&s, c, &voice, Cmd::Spells); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let until = Instant::now() + pause;
+        loop {
+            match cmds.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                Ok(cmd) => { if let Some(c) = lcu.as_ref() { import(&s, c, &voice, cmd) } else { info(&s, &voice, "Ouvre League of Legends pour importer.".into()) } }
+                Err(RecvTimeoutError::Timeout) => break,
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        }
+    }
+}
+
+fn info(s: &Shared, voice: &Sender<Say>, text: String) {
+    lock(s).info = text.clone();
+    notify(s, voice, text, Kind::Info, Vec::new());
+}
+
+fn import(s: &Shared, c: &Lcu, voice: &Sender<Say>, what: Cmd) {
+    let Some(v) = lock(s).view.clone() else { return info(s, voice, "Choisis d'abord un champion.".into()) };
+    let Some(b) = v.build.as_ref() else { return info(s, voice, "Pas encore de build pour ce champion.".into()) };
+    let title = format!("Blue {}", v.champ);
+    let flash_f = lock(s).settings.flash_f;
+    let (r, done) = match what {
+        Cmd::Runes(page) => (c.import_runes(b, page, &title), "Runes importées"),
+        Cmd::Items => (c.import_items(b, v.champ_key, &title), "Objets recommandés importés"),
+        Cmd::Spells => (c.import_spells(b, flash_f), "Sorts importés"),
+    };
+    info(s, voice, match r { Ok(()) => format!("{done} pour {}.", v.champ), Err(e) => format!("Import impossible : {e}.") });
+}

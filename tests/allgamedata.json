@@ -1,0 +1,285 @@
+{
+ "activePlayer": {
+  "currentGold": 1450.0,
+  "level": 7,
+  "riotId": "Blue Tester#EUW",
+  "riotIdGameName": "Blue Tester",
+  "summonerName": "Blue Tester#EUW"
+ },
+ "allPlayers": [
+  {
+   "championName": "Garen",
+   "rawChampionName": "game_character_displayname_Garen",
+   "isBot": false,
+   "isDead": false,
+   "items": [
+    {
+     "itemID": 1055,
+     "slot": 0
+    }
+   ],
+   "level": 7,
+   "position": "TOP",
+   "respawnTimer": 0.0,
+   "riotId": "Moi#EUW",
+   "riotIdGameName": "Moi",
+   "summonerName": "Moi#EUW",
+   "scores": {
+    "assists": 1,
+    "creepScore": 40,
+    "deaths": 2,
+    "kills": 1,
+    "wardScore": 3.0
+   },
+   "team": "ORDER"
+  },
+  {
+   "championName": "LeeSin",
+   "rawChampionName": "game_character_displayname_LeeSin",
+   "isBot": false,
+   "isDead": false,
+   "items": [
+    {
+     "itemID": 1055,
+     "slot": 0
+    }
+   ],
+   "level": 7,
+   "position": "JUNGLE",
+   "respawnTimer": 0.0,
+   "riotId": "Allie Jungle#EUW",
+   "riotIdGameName": "Allie Jungle",
+   "summonerName": "Allie Jungle#EUW",
+   "scores": {
+    "assists": 1,
+    "creepScore": 40,
+    "deaths": 2,
+    "kills": 1,
+    "wardScore": 3.0
+   },
+   "team": "ORDER"
+  },
+  {
+   "championName": "Ahri",
+   "rawChampionName": "game_character_displayname_Ahri",
+   "isBot": false,
+   "isDead": false,
+   "items": [
+    {
+     "itemID": 1055,
+     "slot": 0
+    }
+   ],
+   "level": 7,
+   "position": "MIDDLE",
+   "respawnTimer": 0.0,
+   "riotId": "Allie Mid#EUW",
+   "riotIdGameName": "Allie Mid",
+   "summonerName": "Allie Mid#EUW",
+   "scores": {
+    "assists": 1,
+    "creepScore": 40,
+    "deaths": 2,
+    "kills": 1,
+    "wardScore": 3.0
+   },
+   "team": "ORDER"
+  },
+  {
+   "championName": "Jinx",
+   "rawChampionName": "game_character_displayname_Jinx",
+   "isBot": false,
+   "isDead": false,
+   "items": [
+    {
+     "itemID": 1055,
+     "slot": 0
+    }
+   ],
+   "level": 7,
+   "position": "BOTTOM",
+   "respawnTimer": 0.0,
+   "riotId": "Blue Tester#EUW",
+   "riotIdGameName": "Blue Tester",
+   "summonerName": "Blue Tester#EUW",
+   "scores": {
+    "assists": 1,
+    "creepScore": 55,
+    "deaths": 2,
+    "kills": 1,
+    "wardScore": 3.0
+   },
+   "team": "ORDER"
+  },
+  {
+   "championName": "Thresh",
+   "rawChampionName": "game_character_displayname_Thresh",
+   "isBot": false,
+   "isDead": false,
+   "items": [
+    {
+     "itemID": 1055,
+     "slot": 0
+    }
+   ],
+   "level": 7,
+   "position": "UTILITY",
+   "respawnTimer": 0.0,
+   "riotId": "Allie Supp#EUW",
+   "riotIdGameName": "Allie Supp",
+   "summonerName": "Allie Supp#EUW",
+   "scores": {
+    "assists": 1,
+    "creepScore": 40,
+    "deaths": 2,
+    "kills": 1,
+    "wardScore": 3.0
+   },
+   "team": "ORDER"
+  },
+  {
+   "championName": "Aatrox",
+   "rawChampionName": "game_character_displayname_Aatrox",
+   "isBot": false,
+   "isDead": false,
+   "items": [
+    {
+     "itemID": 3075,
+     "slot": 0
+    },
+    {
+     "itemID": 3065,
+     "slot": 1
+    }
+   ],
+   "level": 7,
+   "position": "TOP",
+   "respawnTimer": 0.0,
+   "riotId": "Ennemi Top#EUW",
+   "riotIdGameName": "Ennemi Top",
+   "summonerName": "Ennemi Top#EUW",
+   "scores": {
+    "assists": 1,
+    "creepScore": 40,
+    "deaths": 2,
+    "kills": 1,
+    "wardScore": 3.0
+   },
+   "team": "CHAOS"
+  },
+  {
+   "championName": "Warwick",
+   "rawChampionName": "game_character_displayname_Warwick",
+   "isBot": false,
+   "isDead": false,
+   "items": [],
+   "level": 7,
+   "position": "JUNGLE",
+   "respawnTimer": 0.0,
+   "riotId": "Ennemi Jungle#EUW",
+   "riotIdGameName": "Ennemi Jungle",
+   "summonerName": "Ennemi Jungle#EUW",
+   "scores": {
+    "assists": 1,
+    "creepScore": 40,
+    "deaths": 2,
+    "kills": 1,
+    "wardScore": 3.0
+   },
+   "team": "CHAOS"
+  },
+  {
+   "championName": "Vladimir",
+   "rawChampionName": "game_character_displayname_Vladimir",
+   "isBot": false,
+   "isDead": false,
+   "items": [],
+   "level": 7,
+   "position": "MIDDLE",
+   "respawnTimer": 0.0,
+   "riotId": "Ennemi Mid#EUW",
+   "riotIdGameName": "Ennemi Mid",
+   "summonerName": "Ennemi Mid#EUW",
+   "scores": {
+    "assists": 1,
+    "creepScore": 40,
+    "deaths": 2,
+    "kills": 1,
+    "wardScore": 3.0
+   },
+   "team": "CHAOS"
+  },
+  {
+   "championName": "Caitlyn",
+   "rawChampionName": "game_character_displayname_Caitlyn",
+   "isBot": false,
+   "isDead": false,
+   "items": [],
+   "level": 7,
+   "position": "BOTTOM",
+   "respawnTimer": 0.0,
+   "riotId": "Ennemi Adc#EUW",
+   "riotIdGameName": "Ennemi Adc",
+   "summonerName": "Ennemi Adc#EUW",
+   "scores": {
+    "assists": 1,
+    "creepScore": 40,
+    "deaths": 2,
+    "kills": 1,
+    "wardScore": 3.0
+   },
+   "team": "CHAOS"
+  },
+  {
+   "championName": "Soraka",
+   "rawChampionName": "game_character_displayname_Soraka",
+   "isBot": false,
+   "isDead": false,
+   "items": [],
+   "level": 7,
+   "position": "UTILITY",
+   "respawnTimer": 0.0,
+   "riotId": "Ennemi Supp#EUW",
+   "riotIdGameName": "Ennemi Supp",
+   "summonerName": "Ennemi Supp#EUW",
+   "scores": {
+    "assists": 1,
+    "creepScore": 40,
+    "deaths": 2,
+    "kills": 1,
+    "wardScore": 3.0
+   },
+   "team": "CHAOS"
+  }
+ ],
+ "events": {
+  "Events": [
+   {
+    "EventID": 0,
+    "EventName": "GameStart",
+    "EventTime": 0.03
+   },
+   {
+    "EventID": 1,
+    "EventName": "MinionsSpawning",
+    "EventTime": 65.0
+   },
+   {
+    "EventID": 2,
+    "EventName": "DragonKill",
+    "EventTime": 400.0,
+    "DragonType": "Fire",
+    "Stolen": "False",
+    "KillerName": "Ennemi Jungle#EUW",
+    "Assisters": []
+   }
+  ]
+ },
+ "gameData": {
+  "gameMode": "CLASSIC",
+  "gameTime": 610.0,
+  "mapName": "Map11",
+  "mapNumber": 11,
+  "mapTerrain": "Default"
+ }
+}

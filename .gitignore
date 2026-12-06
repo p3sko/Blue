@@ -1,0 +1,8 @@
+target/
+*.log
+.env
+dist/
+
+# Kept on this PC only: the journal (local paths) and third-party pages saved for checks.
+.claude/
+tests/local/

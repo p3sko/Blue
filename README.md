@@ -1,0 +1,72 @@
+<p align="center"><img src="assets/blue.png" width="96" alt="Logo de Blue"></p>
+
+<h1 align="center">Blue</h1>
+<p align="center">Compagnon League of Legends léger pour Windows : builds, objets à acheter, timers d'objectifs et conseils en partie.</p>
+
+<p align="center"><a href="https://github.com/p3sko/Blue/releases/latest/download/Blue-Setup.exe"><b>Télécharger Blue pour Windows</b></a></p>
+
+---
+
+## Installer
+
+1. Clique sur **Télécharger Blue pour Windows** ci-dessus.
+2. Ouvre **Blue-Setup.exe**.
+3. Si Windows affiche « Windows a protégé votre ordinateur » : clique **Informations complémentaires**, puis **Exécuter quand même**. Ce message apparaît pour toutes les petites applis non signées.
+4. Clique **Installer**, puis **Lancer Blue**.
+
+Pas besoin de droits administrateur. Blue s'installe dans ton dossier utilisateur et se lance avec Windows (tu peux décocher l'option). Il vit près de l'horloge : clique sur l'icône du husky, ou **Ctrl+Alt+M**.
+
+**Mettre à jour** : quand une version sort, Blue te prévient. Réglages → **Télécharger la mise à jour**, puis ouvre le fichier : il remplace l'ancienne version et garde tes réglages.
+
+**Désinstaller** : Paramètres Windows → Applications → Blue → Désinstaller (ou Réglages de Blue → Désinstaller).
+
+## Ce que fait Blue
+
+**En sélection des champions**, tout sur un écran :
+- runes, sorts, objets de départ, build et bottes pour ton champion, ton rôle et ton rang (stats Émeraude+ d'OP.GG, Lolalytics à côté) ;
+- import en un clic des runes, des objets (onglet Recommandés de la boutique) et des sorts ;
+- ton adversaire de voie, les bons choix et les counters, les bans conseillés, l'analyse des deux compositions, tes alliés et leur rang.
+
+**En partie**, des petites bulles discrètes sur le bord de l'écran :
+- objectifs une minute avant (Drake, Larves, Héraut, Nashor, âme du dragon) et un bandeau des timers ;
+- **quoi acheter maintenant** avec ton or, adapté à l'équipe adverse (anti-soin, résistances, pénétration), annoncé quand tu es mort ou quand l'objet devient finançable ;
+- pics de puissance, ordre des compétences, repères de farm et de vision ;
+- la voix est désactivée par défaut et **Ctrl+Alt+B** coupe tout.
+
+**Après la partie** : une note sur 100, ton point fort, deux axes de progrès, l'or des deux équipes minute par minute.
+
+**Le reste de l'appli** : profil et courbe de LP, historique détaillé, tier list par rôle et par rang (ARAM compris), fiches des champions et des objets, potes, notes du patch, quiz.
+
+Les bulles s'affichent si League tourne en **plein écran fenêtré** ; en plein écran exclusif, seule la voix passe.
+
+## Accessibilité
+
+- Thème **clair**, **sombre** ou **comme Windows** ; textes contrastés (au moins 4,5:1).
+- **Taille du texte** normale ou grande (Réglages).
+- Tout se fait au clavier : **Tab** / **Maj+Tab** pour se déplacer, **Entrée** pour ouvrir, **Page préc./suiv.** pour défiler, **Échap** pour effacer la recherche. Taper du texte n'importe où lance la recherche.
+- La voix, les bulles et chaque type d'annonce se règlent séparément.
+
+## Léger, et dans les règles de Riot
+
+- Un seul exe d'environ 1,5 Mo, 5 à 7 Mo de mémoire en partie, moins de 1 % de processeur. Pas de pub, pas de compte.
+- Blue lit uniquement les API officielles du client et de la partie. Il ne lit jamais la mémoire du jeu, ne capture pas l'écran, n'affiche aucune information cachée (temps de recharge ennemis) et ne lève pas l'anonymat de la sélection classée.
+- Les conseils sont des options, jamais des ordres.
+
+## Pour les développeurs
+
+Rust (Win32 natif, dessin CPU, pas de framework d'interface).
+
+```powershell
+cargo build --release
+cargo test --release
+```
+
+`target\release\blue.exe --portable` lance Blue sans l'installer ; `--dump <dossier>` enregistre chaque écran en image. Publier une version : renommer l'exe en `Blue-Setup.exe` et l'attacher à une release GitHub taguée `vX.Y.Z` (la version de `Cargo.toml`).
+
+Recherches : [API Riot](docs/research-riot.md), [sites et sources de builds](docs/research-sites.md), [fonctions de Blitz](docs/research-blitz.md).
+
+## Mentions légales
+
+Blue n'est pas approuvé par Riot Games et ne reflète pas les opinions de Riot Games ni de quiconque officiellement impliqué dans la production ou la gestion des propriétés de Riot Games. Riot Games et toutes les propriétés associées sont des marques commerciales ou des marques déposées de Riot Games, Inc.
+
+Statistiques : OP.GG et Lolalytics. Images et données de jeu : Riot Data Dragon.
