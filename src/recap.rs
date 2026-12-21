@@ -16,7 +16,7 @@ pub fn bench(tier: &str) -> Bench {
 }
 
 #[derive(Clone, Debug, Default)]
-pub struct Recap { pub score: u32, pub champ: String, pub win: Option<bool>, pub minutes: f32, pub k: u32, pub d: u32, pub a: u32, pub cs_min: f32, pub vision_min: f32, pub good: Vec<String>, pub work: Vec<String> }
+pub struct Recap { pub details: Vec<String>, pub score: u32, pub champ: String, pub win: Option<bool>, pub minutes: f32, pub k: u32, pub d: u32, pub a: u32, pub cs_min: f32, pub vision_min: f32, pub good: Vec<String>, pub work: Vec<String> }
 
 /// The game just played, from its last snapshot, against the player's rank: one strong point and up to two things to work on.
 fn fr(x: f32) -> String { format!("{x:.1}").replace('.', ",") }
@@ -43,7 +43,14 @@ pub fn recap(s: &Snapshot, tier: &str) -> Option<Recap> {
     stats.sort_by(|a, b| a.0.total_cmp(&b.0));
     let work = stats.iter().filter(|s| s.0 < 0.9).take(2).map(|s| s.2.clone()).collect();
     let good = stats.iter().rev().filter(|s| s.0 >= 1.05).take(1).map(|s| s.1.clone()).collect();
-    Some(Recap { score, champ: me.champ.clone(), win, minutes, k: me.kills, d: me.deaths, a: me.assists, cs_min, vision_min, good, work })
+    // Details: share of the team's kills, and the lane opponent side by side (same role on the other team).
+    let mut details = Vec::new();
+    let team_kills: u32 = s.players.iter().filter(|p| p.team == me.team).map(|p| p.kills).sum();
+    if team_kills > 0 { details.push(format!("Participation aux kills : {:.0} % ({} sur {}).", (me.kills + me.assists) as f32 * 100. / team_kills as f32, me.kills + me.assists, team_kills)); }
+    if let Some(o) = s.enemies().find(|p| !me.position.is_empty() && p.position == me.position) {
+        details.push(format!("Face à {} : {} CS contre {}, niveau {} contre {}, {}/{}/{} contre {}/{}/{}.", o.champ, me.cs, o.cs, me.level, o.level, me.kills, me.deaths, me.assists, o.kills, o.deaths, o.assists));
+    }
+    Some(Recap { details, score, champ: me.champ.clone(), win, minutes, k: me.kills, d: me.deaths, a: me.assists, cs_min, vision_min, good, work })
 }
 
 /// Averages over games: (games, win rate, KDA, CS/min, deaths per game, vision/min).

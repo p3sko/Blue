@@ -18,6 +18,10 @@ pub enum Icon {
     /// Champion passive image, without ".png".
     Passive(String),
     Profile(u32),
+    /// A champion's splash art, drawn as a wide banner: `size` is its width, the height is 14.5 % of it.
+    Splash(String),
+    /// Any picture by address (Arena augments from CommunityDragon).
+    Url(String),
 }
 
 impl Icon {
@@ -30,6 +34,8 @@ impl Icon {
             Icon::Passive(id) => (format!("{cdn}/{version}/img/passive/{id}.png"), format!("{version}/passive/{id}.png")),
             Icon::Profile(id) => (format!("{cdn}/{version}/img/profileicon/{id}.png"), format!("{version}/profile/{id}.png")),
             Icon::Rune(path) => (format!("{cdn}/img/{path}"), format!("rune/{}", path.replace(['/', '\\'], "_"))),
+            Icon::Splash(id) => (format!("{cdn}/img/champion/splash/{id}_0.jpg"), format!("splash/{id}.jpg")),
+            Icon::Url(u) => (u.clone(), format!("url/{}", u.rsplit('/').next().unwrap_or("x").replace(['?', '&', '='], "_"))),
         }
     }
     pub fn file(&self, version: &str) -> PathBuf { crate::net::dir().join("cache").join("img").join(self.parts(version).1) }
@@ -40,7 +46,7 @@ impl Icon {
         if f.exists() { return; }
         let Ok(r) = crate::net::web().get(&self.parts(version).0).call() else { return };
         let mut bytes = Vec::new();
-        if std::io::Read::read_to_end(&mut r.into_reader(), &mut bytes).is_ok() && bytes.starts_with(b"\x89PNG") {
+        if std::io::Read::read_to_end(&mut r.into_reader(), &mut bytes).is_ok() && (bytes.starts_with(b"\x89PNG") || bytes.starts_with(b"\xFF\xD8")) {
             let _ = std::fs::create_dir_all(f.parent().unwrap());
             // Written under a temporary name first, so the UI never decodes half a file.
             let tmp = f.with_extension("part");
@@ -113,7 +119,7 @@ impl Images {
                 if !version.is_empty() && self.asked.insert(icon.clone()) { let _ = self.fetcher.get_or_insert_with(fetcher).send((icon.clone(), version.to_string())); }
                 return None;
             }
-            let img = self.decode(&file, size)?;
+            let img = self.decode(&file, size, matches!(icon, Icon::Splash(_)))?;
             // shortcut: never evicts; a few hundred small icons at most per session (about 1-2 MB). Add eviction if it ever grows.
             self.cache.insert(key.clone(), img);
         }
@@ -128,7 +134,7 @@ impl Images {
     /// Frees the decoded pictures, for when the menu closes: they come back from disk on the next open.
     pub fn clear(&mut self) { self.cache.clear(); self.cache.shrink_to_fit(); }
 
-    fn decode(&mut self, path: &std::path::Path, size: i32) -> Option<Img> {
+    fn decode(&mut self, path: &std::path::Path, size: i32, banner: bool) -> Option<Img> {
         if !path.exists() { return None; }
         unsafe {
             if self.factory.is_none() {
@@ -138,13 +144,19 @@ impl Images {
             let f = self.factory.as_ref()?;
             let dec = f.CreateDecoderFromFilename(&HSTRING::from(path.as_os_str()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok()?;
             let frame = dec.GetFrame(0).ok()?;
+            // A banner keeps the picture's proportions and shows a strip a quarter down, where splash arts put the face.
+            let (mut sw, mut sh) = (0u32, 0u32);
+            frame.GetSize(&mut sw, &mut sh).ok()?;
+            let (w, full_h) = if banner { (size, (size as u32 * sh / sw.max(1)) as i32) } else { (size, size) };
+            let h = if banner { (size as f32 * 0.145) as i32 } else { size };
             let scaler = f.CreateBitmapScaler().ok()?;
-            scaler.Initialize(&frame, size as u32, size as u32, WICBitmapInterpolationModeHighQualityCubic).ok()?;
+            scaler.Initialize(&frame, w as u32, full_h as u32, WICBitmapInterpolationModeHighQualityCubic).ok()?;
             let conv = f.CreateFormatConverter().ok()?;
             conv.Initialize(&scaler, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0., WICBitmapPaletteTypeCustom).ok()?;
-            let mut buf = vec![0u8; (size * size * 4) as usize];
-            conv.CopyPixels(std::ptr::null(), (size * 4) as u32, &mut buf).ok()?;
-            Some(Img { w: size, h: size, px: buf.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect() })
+            let crop = WICRect { X: 0, Y: (full_h - h).max(0) / 4, Width: w, Height: h.min(full_h) };
+            let mut buf = vec![0u8; (w * crop.Height * 4) as usize];
+            conv.CopyPixels(&crop, (w * 4) as u32, &mut buf).ok()?;
+            Some(Img { w, h: crop.Height, px: buf.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect() })
         }
     }
 }

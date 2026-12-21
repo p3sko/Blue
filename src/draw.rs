@@ -175,6 +175,8 @@ impl Canvas {
 
     /// GDI text straight onto the bitmap: for opaque windows, where ClearType looks best.
     pub fn text(&mut self, s: &str, font: HFONT, rgb: u32, mut r: RECT, flags: DRAW_TEXT_FORMAT) {
+        // DrawTextW with an empty buffer and an ellipsis flag crashes: nothing to draw anyway.
+        if s.is_empty() { return; }
         let mut w: Vec<u16> = s.encode_utf16().collect();
         unsafe {
             SelectObject(self.dc, font);

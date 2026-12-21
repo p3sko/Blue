@@ -22,7 +22,7 @@ pub struct Notice { pub text: String, pub kind: Kind, pub icons: Vec<Icon> }
 
 /// What the window asks the worker to put in the client.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Cmd { Runes(usize), Items, Spells }
+pub enum Cmd { Runes(usize), Items, Spells, Undo }
 
 #[derive(Clone, Debug, Default)]
 pub struct View {
@@ -96,13 +96,17 @@ pub struct State {
     pub game_details: std::collections::HashMap<u64, Vec<crate::library::Line>>,
     pub timelines: std::collections::HashMap<u64, crate::library::Timeline>,
     /// In-game scouting: each player's solo rank by Riot ID (inner None: unranked).
-    pub scout: std::collections::HashMap<String, Option<crate::library::RankLine>>,
+    pub scout: std::collections::HashMap<String, crate::library::Scout>,
     pub loading: std::collections::HashSet<String>,
     /// Loads that failed, and when: retried after 30 s, not on every redraw.
     pub failed: std::collections::HashMap<String, Instant>,
     pub info: String,
     /// A newer Blue published on GitHub, found at startup.
     pub update: Option<String>,
+    /// Arena builds by champion key.
+    pub arena: std::collections::HashMap<u32, crate::builds::Arena>,
+    /// After an import: the rune page in use before it (None when there was none), for the undo button.
+    pub undo: Option<Option<u64>>,
 }
 
 pub type Shared = Arc<Mutex<State>>;
@@ -228,6 +232,8 @@ struct Game {
     announcer: Announcer, coach: Coach, build: Option<Build>, build_tried: bool, seen: u64, logged_me: bool, fetched: std::collections::HashSet<Icon>,
     /// Shop assistant memory: alive last tick, items already announced as affordable, since when the next one is.
     was_dead: bool, finish_said: std::collections::HashSet<u32>, can_finish_since: Option<f32>, last_level: u32, next_sample: f32,
+    /// Components already announced as affordable, and since when the current one is.
+    part_said: std::collections::HashSet<u32>, can_part_since: Option<f32>,
 }
 
 pub fn run(s: Shared, cmds: Receiver<Cmd>, voice: Sender<Say>) {
@@ -258,7 +264,7 @@ pub fn run(s: Shared, cmds: Receiver<Cmd>, voice: Sender<Say>) {
         if let Some(snap) = live().as_ref().and_then(Snapshot::parse) {
             pause = Duration::from_secs(1);
             if game.is_none() { let mut st = lock(&s); st.recent.clear(); st.series.clear(); st.shop = None; }
-            let g = game.get_or_insert_with(|| Game { announcer: Announcer::default(), coach: Coach::default(), build: None, build_tried: false, seen: 0, logged_me: false, fetched: Default::default(), was_dead: false, finish_said: Default::default(), can_finish_since: None, last_level: 0, next_sample: 0. });
+            let g = game.get_or_insert_with(|| Game { announcer: Announcer::default(), coach: Coach::default(), build: None, build_tried: false, seen: 0, logged_me: false, fetched: Default::default(), was_dead: false, finish_said: Default::default(), can_finish_since: None, last_level: 0, next_sample: 0. , part_said: Default::default(), can_part_since: None});
             let me = snap.my().cloned();
             if !g.build_tried {
                 g.build_tried = true;
@@ -316,8 +322,13 @@ pub fn run(s: Shared, cmds: Receiver<Cmd>, voice: Sender<Say>) {
                         // Alive with enough gold for 20 s: once per item, the player picks when to go back.
                         if a.finish && !me.dead {
                             let since = *g.can_finish_since.get_or_insert(snap.time);
-                            if snap.time - since >= 20. && g.finish_said.insert(a.target) { notify(&s, &voice, crate::shop::sentence(&data, a, snap.gold as u32), Kind::Item, icons); }
+                            if snap.time - since >= 20. && g.finish_said.insert(a.target) { notify(&s, &voice, crate::shop::sentence(&data, a, snap.gold as u32), Kind::Item, icons.clone()); }
                         } else { g.can_finish_since = None; }
+                        // A big enough piece (900 po and up) affordable for 20 s: worth a trip back too.
+                        if !a.finish && !me.dead && a.cost >= 900 {
+                            let since = *g.can_part_since.get_or_insert(snap.time);
+                            if snap.time - since >= 20. && g.part_said.insert(a.buy[0]) { notify(&s, &voice, crate::shop::sentence(&data, a, snap.gold as u32), Kind::Item, icons); }
+                        } else { g.can_part_since = None; }
                     }
                 }
                 g.was_dead = me.dead;
@@ -413,9 +424,10 @@ fn import(s: &Shared, c: &Lcu, voice: &Sender<Say>, what: Cmd) {
     let title = format!("Blue {}", v.champ);
     let flash_f = lock(s).settings.flash_f;
     let (r, done) = match what {
-        Cmd::Runes(page) => (c.import_runes(b, page, &title), "Runes importées"),
-        Cmd::Items => (c.import_items(b, v.champ_key, &title), "Objets recommandés importés"),
+        Cmd::Runes(page) => (c.import_runes(b, page, &title).map(|prev| { lock(s).undo = Some(prev); }), "Runes importées"),
+        Cmd::Items => (c.import_items(b, v.champ_key, &title).map(|_| { let mut st = lock(s); if st.undo.is_none() { st.undo = Some(None); } }), "Objets recommandés importés"),
         Cmd::Spells => (c.import_spells(b, flash_f), "Sorts importés"),
+        Cmd::Undo => { let prev = lock(s).undo.take().flatten(); (c.undo_import(prev), "Import annulé") }
     };
     info(s, voice, match r { Ok(()) => format!("{done} pour {}.", v.champ), Err(e) => format!("Import impossible : {e}.") });
 }

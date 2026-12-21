@@ -74,7 +74,7 @@ impl Overlay {
             let _ = GetMonitorInfoW(mon, &mut mi);
             let r = mi.rcMonitor;
             let x = if self.side == 1 { r.left + (16. * s) as i32 } else { r.right - w - (16. * s) as i32 };
-            let pos = POINT { x, y: r.top + (r.bottom - r.top) * 30 / 100 - h - (8. * s) as i32 };
+            let pos = POINT { x, y: r.top + (r.bottom - r.top) * 38 / 100 - h - (8. * s) as i32 };
             let blend = BLENDFUNCTION { BlendOp: 0, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: 1 };
             let _ = UpdateLayeredWindow(self.strip, None, Some(&pos), Some(&SIZE { cx: w, cy: h }), cv.dc, Some(&POINT::default()), COLORREF(0), Some(&blend), ULW_ALPHA);
             let _ = ShowWindow(self.strip, SW_SHOWNOACTIVATE);
@@ -129,7 +129,7 @@ impl Overlay {
             // The champions and items the notice is about, in a row under the text.
             let mut ix = tx;
             for i in &c.icons {
-                if let Some(im) = imgs.get(i, version, pic) { cv.image(ix, y + ch - pad - pic, im, if matches!(i, Icon::Champ(_)) { pic as f32 / 2. } else { 5. * s }, a); }
+                if let Some(im) = imgs.get(i, version, pic) { cv.image(ix, y + ch - pad - pic, im, pic as f32 * 0.2, a); }
                 ix += pic + (6. * s) as i32;
             }
             y += ch + gap;
@@ -153,7 +153,8 @@ impl Overlay {
             let r = mi.rcMonitor;
             // A third down the chosen edge: clear of League's scoreboard (top right) and minimap (bottom right).
             let x = if self.side == 1 { r.left + (16. * s) as i32 } else { r.right - cv.w - (16. * s) as i32 };
-            let pos = POINT { x, y: r.top + (r.bottom - r.top) * 30 / 100 };
+            // Middle right (the player's choice): above the minimap even with three cards.
+            let pos = POINT { x, y: r.top + (r.bottom - r.top) * 38 / 100 };
             let blend = BLENDFUNCTION { BlendOp: 0, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: 1 };
             let _ = UpdateLayeredWindow(self.win, None, Some(&pos), Some(&SIZE { cx: cv.w, cy: cv.h }), cv.dc, Some(&POINT::default()), COLORREF(0), Some(&blend), ULW_ALPHA);
             if !self.shown { let _ = ShowWindow(self.win, SW_SHOWNOACTIVATE); self.shown = true; }

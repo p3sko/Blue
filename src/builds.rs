@@ -109,6 +109,43 @@ pub fn fetch_aram(champ: &str, patch: &str) -> Option<Build> {
     parse(&v, champ).filter(|b| !b.core.is_empty())
 }
 
+/// Arena: the most winning items and augments, by augment rarity (silver, gold, prismatic).
+#[derive(Clone, Debug, Default)]
+pub struct Arena { pub items: Vec<u32>, pub prism: Vec<u32>, pub boots: Option<u32>, pub augments: Vec<(u8, Vec<(Augment, f32)>)> }
+#[derive(Clone, Debug, Default)]
+pub struct Augment { pub name: String, pub icon: String }
+
+/// Arena items carry a 22xxxx id for a shop item xxxx; prismatic items keep theirs.
+fn arena_item(id: u64) -> u32 { if (220_000..230_000).contains(&id) { (id - 220_000) as u32 } else { id as u32 } }
+
+pub fn fetch_arena(champ_key: u32, patch: &str) -> Option<Arena> {
+    let v = cached_json(&format!("opgg-arena-{champ_key}-{patch}.json"), &format!("https://lol-api-champion.op.gg/api/global/champions/arena/{champ_key}?tier=all"), Duration::from_secs(86_400))?;
+    let names = cached_json("cherry-augments-fr.json", "https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/fr_fr/v1/cherry-augments.json", Duration::from_secs(7 * 86_400)).unwrap_or_default();
+    Some(parse_arena(&v["data"], &names)).filter(|a| !a.items.is_empty())
+}
+
+pub fn parse_arena(d: &Value, names: &Value) -> Arena {
+    let ids = |k: &str, n: usize| -> Vec<u32> {
+        let mut out = Vec::new();
+        for e in d[k].as_array().into_iter().flatten() { for i in e["ids"].as_array().into_iter().flatten().filter_map(|x| x.as_u64()) { let i = arena_item(i); if !out.contains(&i) { out.push(i); } } if out.len() >= n { break; } }
+        out.truncate(n);
+        out
+    };
+    let lookup = |id: u64| -> Augment {
+        let a = names.as_array().into_iter().flatten().find(|a| a["id"].as_u64() == Some(id));
+        let icon = a.and_then(|a| a["augmentSmallIconPath"].as_str()).map(|p| format!("https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/default/{}", p.trim_start_matches("/lol-game-data/assets/").to_lowercase())).unwrap_or_default();
+        Augment { name: a.and_then(|a| a["nameTRA"].as_str()).unwrap_or("").to_string(), icon }
+    };
+    let augments = d["augment_group"].as_array().into_iter().flatten().map(|g| {
+        let mut list: Vec<(Augment, f32)> = g["augments"].as_array().into_iter().flatten().filter(|a| a["play"].as_u64().unwrap_or(0) >= 100)
+            .map(|a| (lookup(a["id"].as_u64().unwrap_or(0)), a["win_rate"].as_f64().unwrap_or(0.) as f32)).filter(|a| !a.0.name.is_empty()).collect();
+        list.sort_by(|a, b| b.1.total_cmp(&a.1));
+        list.truncate(4);
+        (g["rarity"].as_u64().unwrap_or(0) as u8, list)
+    }).collect();
+    Arena { items: ids("core_items", 3).into_iter().chain(ids("last_items", 6)).fold(Vec::new(), |mut v, i| { if !v.contains(&i) && v.len() < 6 { v.push(i); } v }), prism: ids("prism_items", 3), boots: ids("boots", 1).first().copied(), augments }
+}
+
 /// The same champion and role from Lolalytics alone, to compare with OP.GG.
 pub fn lolalytics(champ: &str, position: &str, tier: &str, patch: &str) -> Option<Build> {
     let p = opgg_position(position);

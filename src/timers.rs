@@ -89,7 +89,7 @@ impl Announcer {
         if them == 3 && self.said.insert("soul-them".into()) { out.push("Ils sont à l'âme : le prochain drake la leur donne.".into()); }
         for o in upcoming(s) {
             let left = o.at - s.time;
-            let lines: &[(f32, &str, &str)] = if o.ours.is_some() { &[(30., "soon", "revient dans 30 secondes.")] } else { &[(60., "soon", "apparaît dans une minute.")] };
+            let lines: &[(f32, &str, &str)] = if o.ours.is_some() { &[(30., "soon", "revient dans 30 secondes.")] } else { &[(60., "soon", "apparaît dans une minute : bon moment pour poser de la vision.")] };
             for &(lead, tag, text) in lines {
                 // Fire in a 15 s window after the moment, so a late join does not replay old warnings.
                 if left <= lead && left > lead - 15. && self.said.insert(format!("{}{tag}", o.key)) {
@@ -125,7 +125,7 @@ mod tests {
         let s = Snapshot::parse(&v).unwrap();
         assert!(upcoming(&s).iter().any(|o| o.label.contains("Ancestral") && o.at == 1660.));
         let mut a = Announcer::default();
-        assert_eq!(a.due(&s), vec!["Le Dragon Ancestral apparaît dans une minute.".to_string()]);
+        assert_eq!(a.due(&s), vec!["Le Dragon Ancestral apparaît dans une minute : bon moment pour poser de la vision.".to_string()]);
         assert!(a.due(&s).is_empty());
         // Their third drake (at 1000 s) put them at soul point.
         let mut v3 = fixture();

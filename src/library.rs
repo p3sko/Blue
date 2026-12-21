@@ -82,7 +82,7 @@ pub fn champ_detail(version: &str, id: &str) -> Option<ChampDetail> {
 pub struct RankLine { pub queue: String, pub tier: String, pub division: String, pub lp: i64, pub wins: u32, pub losses: u32 }
 
 #[derive(Clone, Debug, Default)]
-pub struct GameRow { pub id: u64, pub vision: u32, pub dmg: u32, pub gold: u32, pub champ: u32, pub win: bool, pub k: u32, pub d: u32, pub a: u32, pub cs: u32, pub items: Vec<u32>, pub spells: [u32; 2], pub duration: u32, pub created_ms: u64, pub queue: u32, pub level: u32 }
+pub struct GameRow { pub lane: &'static str, pub id: u64, pub vision: u32, pub dmg: u32, pub gold: u32, pub champ: u32, pub win: bool, pub k: u32, pub d: u32, pub a: u32, pub cs: u32, pub items: Vec<u32>, pub spells: [u32; 2], pub duration: u32, pub created_ms: u64, pub queue: u32, pub level: u32 }
 
 #[derive(Clone, Debug, Default)]
 pub struct Profile { pub name: String, pub level: u32, pub icon: u32, pub ranks: Vec<RankLine>, pub games: Vec<GameRow> }
@@ -137,6 +137,7 @@ pub fn parse_games(h: &Value) -> Vec<GameRow> {
         let s = &part["stats"];
         let u = |k: &str| s[k].as_u64().unwrap_or(0) as u32;
         Some(GameRow {
+            lane: crate::insights::role_of(part["timeline"]["lane"].as_str().unwrap_or(""), part["timeline"]["role"].as_str().unwrap_or("")),
             id: g["gameId"].as_u64().unwrap_or(0), vision: u("visionScore"), dmg: u("totalDamageDealtToChampions"), gold: u("goldEarned"),
             champ: part["championId"].as_u64()? as u32, win: s["win"].as_bool().unwrap_or(false),
             k: u("kills"), d: u("deaths"), a: u("assists"), cs: u("totalMinionsKilled") + u("neutralMinionsKilled"), level: u("champLevel"),
@@ -182,10 +183,12 @@ pub fn parse_patch(html: &str) -> Vec<PatchEntry> {
     let starts: Vec<usize> = html.match_indices("<h3 class=\"change-title\"").map(|m| m.0).collect();
     let mut out = Vec::new();
     for (n, &s) in starts.iter().enumerate() {
-        let end = starts.get(n + 1).copied().unwrap_or(html.len()).min(s + 20_000);
+        // Byte offsets moved back onto a character boundary: the page is full of accents.
+        let fit = |mut i: usize| { while !html.is_char_boundary(i) { i -= 1; } i };
+        let end = fit(starts.get(n + 1).copied().unwrap_or(html.len()).min(s + 20_000));
         let block = &html[s..end];
         // The picture just before the title says what it is: img/champion/Annie.png or img/item/3003.png.
-        let before = &html[s.saturating_sub(700)..s];
+        let before = &html[fit(s.saturating_sub(700))..s];
         let pick = |key: &str| before.rfind(key).map(|i| before[i + key.len()..].split('.').next().unwrap_or("").to_string());
         let champ = pick("img/champion/").filter(|c| !c.is_empty());
         let item = pick("img/item/").and_then(|i| i.parse().ok());
@@ -230,14 +233,22 @@ pub fn url_encode(s: &str) -> String {
 
 /// A player's solo queue rank from their Riot ID, through the client (the in-game scoreboard shows the names).
 /// Some(None): found and unranked. None: not found (hidden name, client closed).
-pub fn scout(c: &Lcu, riot_id: &str) -> Option<Option<RankLine>> {
+/// One player of the game: solo rank (None: unranked) and, over their last 20 games, (games, wins) on the champion they play now.
+#[derive(Clone, Debug, Default)]
+pub struct Scout { pub rank: Option<RankLine>, pub on_champ: (u32, u32) }
+
+pub fn scout(c: &Lcu, riot_id: &str, champ: u32) -> Option<Scout> {
     let (name, tag) = riot_id.split_once('#')?;
     let s = c.get(&format!("/lol-summoner/v1/alias/lookup?gameName={}&tagLine={}", url_encode(name), url_encode(tag)))?;
     let puuid = s["puuid"].as_str()?;
+    let games = parse_games(&c.get(&format!("/lol-match-history/v1/products/lol/{puuid}/matches?begIndex=0&endIndex=19")).unwrap_or_default());
+    let on: Vec<&GameRow> = games.iter().filter(|g| g.champ == champ).collect();
+    let on_champ = (on.len() as u32, on.iter().filter(|g| g.win).count() as u32);
     let r = c.get(&format!("/lol-ranked/v1/ranked-stats/{puuid}")).unwrap_or_default();
     let solo = &r["queueMap"]["RANKED_SOLO_5x5"];
     let tier = solo["tier"].as_str().unwrap_or("");
-    Some((!tier.is_empty() && tier != "NONE").then(|| RankLine { queue: "Solo/Duo".into(), tier: tier.into(), division: solo["division"].as_str().unwrap_or("").replace("NA", ""), lp: solo["leaguePoints"].as_i64().unwrap_or(0), wins: solo["wins"].as_u64().unwrap_or(0) as u32, losses: solo["losses"].as_u64().unwrap_or(0) as u32 }))
+    let rank = (!tier.is_empty() && tier != "NONE").then(|| RankLine { queue: "Solo/Duo".into(), tier: tier.into(), division: solo["division"].as_str().unwrap_or("").replace("NA", ""), lp: solo["leaguePoints"].as_i64().unwrap_or(0), wins: solo["wins"].as_u64().unwrap_or(0) as u32, losses: solo["losses"].as_u64().unwrap_or(0) as u32 });
+    Some(Scout { rank, on_champ })
 }
 
 /// A teammate's rank and most played champions, read from the client.
@@ -304,6 +315,9 @@ mod tests {
     use super::*;
     #[test]
     fn parses_patch_notes() {
+        // Accents right where the 700-byte look-back lands must not split a character.
+        let tricky = format!("{}<h3 class=\"change-title\">Zed</h3>", "é".repeat(400));
+        assert_eq!(parse_patch(&tricky).len(), 1);
         let e = parse_patch(include_str!("../tests/patch_sample.html"));
         let annie = e.iter().find(|x| x.title == "Annie").expect("Annie in 26.23");
         assert_eq!(annie.champ.as_deref(), Some("Annie"));

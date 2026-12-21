@@ -112,8 +112,10 @@ impl Lcu {
     }
 
     /// Replaces Blue's own rune page (never one of the player's) with the build's, and makes it current.
-    pub fn import_runes(&self, b: &Build, page: usize, title: &str) -> Result<(), String> {
+    /// Returns the page that was in use before, so the import can be undone.
+    pub fn import_runes(&self, b: &Build, page: usize, title: &str) -> Result<Option<u64>, String> {
         let r = b.rune_pages.get(page).map(|p| &p.0).or(b.runes.as_ref()).ok_or("pas de runes pour ce champion")?;
+        let prev = self.get("/lol-perks/v1/currentpage").filter(|p| !p["name"].as_str().unwrap_or("").starts_with("Blue")).and_then(|p| p["id"].as_u64());
         let pages = self.call("GET", "/lol-perks/v1/pages", None)?;
         for p in pages.as_array().into_iter().flatten() {
             let name = p["name"].as_str().unwrap_or("");
@@ -122,7 +124,7 @@ impl Lcu {
             }
         }
         let page = json!({ "name": title, "primaryStyleId": r.primary, "subStyleId": r.sub, "selectedPerkIds": r.perks, "current": true });
-        self.call("POST", "/lol-perks/v1/pages", Some(page)).map(|_| ()).map_err(|e| if e.contains("Max pages") || e.starts_with("400") { "toutes tes pages de runes sont prises : renomme-en une « Blue » pour qu'il l'utilise".into() } else { e })
+        self.call("POST", "/lol-perks/v1/pages", Some(page)).map(|_| prev).map_err(|e| if e.contains("Max pages") || e.starts_with("400") { "toutes tes pages de runes sont prises : renomme-en une « Blue » pour qu'il l'utilise".into() } else { e })
     }
 
     /// Sets the summoner spells, Flash on the key the player chose (D = first slot, F = second).
@@ -148,6 +150,19 @@ impl Lcu {
         let list = sets["itemSets"].as_array_mut().ok_or("format des sets inattendu")?;
         list.retain(|s| { let t = s["title"].as_str().unwrap_or(""); !(t.starts_with("Blue") || t.starts_with("Bloppy")) });
         list.insert(0, set);
+        self.call("PUT", &path, Some(sets)).map(|_| ())
+    }
+
+    /// Takes back what Blue imported: its rune page (the previous one comes back) and its item set.
+    pub fn undo_import(&self, prev_page: Option<u64>) -> Result<(), String> {
+        for p in self.call("GET", "/lol-perks/v1/pages", None)?.as_array().into_iter().flatten() {
+            if p["name"].as_str().unwrap_or("").starts_with("Blue") && p["isDeletable"] == true { self.call("DELETE", &format!("/lol-perks/v1/pages/{}", p["id"]), None)?; }
+        }
+        if let Some(id) = prev_page { let _ = self.call("PUT", "/lol-perks/v1/currentpage", Some(json!(id))); }
+        let sid = self.get("/lol-summoner/v1/current-summoner").and_then(|v| v["summonerId"].as_u64()).ok_or("joueur introuvable")?;
+        let path = format!("/lol-item-sets/v1/item-sets/{sid}/sets");
+        let mut sets = self.call("GET", &path, None)?;
+        if let Some(list) = sets["itemSets"].as_array_mut() { list.retain(|s| !s["title"].as_str().unwrap_or("").starts_with("Blue")); }
         self.call("PUT", &path, Some(sets)).map(|_| ())
     }
 }

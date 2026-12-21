@@ -8,6 +8,7 @@ mod draw;
 mod engine;
 mod game;
 mod img;
+mod insights;
 mod install;
 mod lcu;
 mod library;
@@ -139,13 +140,19 @@ impl App {
                     let (v, key) = (ver.clone(), format!("{id}-{}-lola", pos.to_uppercase()));
                     engine::spawn_load(&self.shared, format!("lola-{key}"), move || builds::lolalytics(&id, &pos, builds::BUILD_TIER, &v), move |st, b| { st.builds.insert(key, b); })
                 }
-                panel::Want::Scout(rid) => { let key = rid.clone(); engine::spawn_load(&self.shared, format!("scout-{rid}"), move || lcu::Lcu::connect().and_then(|c| library::scout(&c, &rid)), move |st, r| { st.scout.insert(key, r); }) }
+                panel::Want::Scout(rid, champ) => { let key = rid.clone(); engine::spawn_load(&self.shared, format!("scout-{rid}"), move || lcu::Lcu::connect().and_then(|c| library::scout(&c, &rid, champ)), move |st, r| { st.scout.insert(key, r); }) }
+                panel::Want::Arena(key) => { let v = self.version(); engine::spawn_load(&self.shared, format!("arena-{key}"), move || builds::fetch_arena(key, &v), move |st, a| { st.arena.insert(key, a); }) }
                 panel::Want::Timeline(id) => engine::spawn_load(&self.shared, format!("timeline-{id}"), move || lcu::Lcu::connect().and_then(|c| library::timeline(&c, id)), move |st, t| { st.timelines.insert(id, t); }),
                 panel::Want::Patch => { let v = ver.clone(); engine::spawn_load(&self.shared, "patch".into(), move || library::patch_notes(&v), |st, p| { st.patch = Some(p); }) }
                 panel::Want::Profile => engine::spawn_load(&self.shared, "profile".into(), || lcu::Lcu::connect().and_then(|c| library::profile(&c)), |st, p| { recap::record_lp(&p.ranks); st.profile = Some(p); }),
                 panel::Want::Game(id) => engine::spawn_load(&self.shared, format!("game-{id}"), move || lcu::Lcu::connect().and_then(|c| library::game_detail(&c, id)), move |st, g| { st.game_details.insert(id, g); }),
             }
         }
+    }
+
+    /// The window sits on another monitor than the main one (where the game runs): it can stay open in game.
+    fn on_second_screen(&self) -> bool {
+        unsafe { MonitorFromWindow(self.win, MONITOR_DEFAULTTONEAREST) != MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) }
     }
 
     fn repaint(&self) { if self.shown { unsafe { let _ = InvalidateRect(self.win, None, false); } } }
@@ -205,6 +212,7 @@ impl App {
             Act::ImportRunes => { let _ = self.cmds.send(Cmd::Runes(self.panel.rune_page)); }
             Act::ImportItems => { let _ = self.cmds.send(Cmd::Items); }
             Act::ImportSpells => { let _ = self.cmds.send(Cmd::Spells); }
+            Act::UndoImport => { let _ = self.cmds.send(Cmd::Undo); }
             Act::Fav(key) => {
                 let mut st = lock(&self.shared);
                 let id = st.data.as_ref().and_then(|d| d.champ_by_key(key).map(|c| c.id.clone()));
@@ -264,7 +272,10 @@ impl App {
                 let name = l.trim_start_matches("Le ").trim_start_matches("Les ").trim_start_matches("L'");
                 let now = st.game_time.unwrap_or(0.);
                 if *at > now { format!("{name} {}", timers::clock(*at)) } else { format!("{name} en jeu") }
-            }).collect::<Vec<_>>().join("  ·  ")).filter(|t| !t.is_empty());
+            }).chain(st.shop.as_ref().and_then(|(_, a)| {
+                let d = st.data.as_ref()?;
+                if a.finish { Some(format!("Prêt : {}", d.item_name(a.target))) } else { a.buy.first().map(|&i| format!("Achat : {}", d.item_name(i))) }
+            })).collect::<Vec<_>>().join("  ·  ")).filter(|t| !t.is_empty());
             (st.notices.drain(..).collect::<Vec<_>>(), st.status.clone(), st.game_time.is_some(), strip, st.recap.is_some())
         };
         for n in notices { self.notice(n); }
@@ -272,9 +283,9 @@ impl App {
         let phase = if in_game || status.starts_with("Chargement") { "game" } else if status.starts_with("Sélection") { "select" } else { "other" };
         if phase != self.last_phase {
             // The menu comes up by itself for champion select, and gets out of the way when the game loads; Ctrl+Alt+M brings it back.
-            if phase == "select" { self.panel.local(Act::Nav(panel::Page::Game)); if !self.shown { self.show(true, false); } }
+            if phase == "select" { self.panel.local(Act::Nav(panel::Page::Game)); if !self.shown { self.show(true, true); } }
             // In game the window starts on the live board (Ctrl+Alt+M), hidden until asked for.
-            if phase == "game" { self.panel.local(Act::Nav(panel::Page::Game)); if self.shown { self.show(false, false); } }
+            if phase == "game" { self.panel.local(Act::Nav(panel::Page::Game)); if self.shown && !self.on_second_screen() { self.show(false, false); } }
             // Right after a game, its recap opens by itself (without taking the keyboard).
             if self.last_phase == "game" && phase != "game" && recap { self.panel.local(Act::Nav(panel::Page::Game)); self.show(true, false); }
             self.last_phase = phase;
@@ -474,7 +485,7 @@ fn dump(out: &std::path::Path) {
     // A made-up history, as the client would give it, to show the profile page.
     let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
     let games: Vec<library::GameRow> = [(222, true, 9, 2, 7), (51, false, 3, 6, 4), (222, true, 12, 4, 5), (81, true, 6, 3, 11), (222, false, 4, 7, 3)].iter().enumerate()
-        .map(|(i, &(c, w, k, d, a))| library::GameRow { id: i as u64 + 1, vision: 18 + 3 * i as u32, dmg: 18_000 + 2_500 * i as u32, gold: 11_000 + 600 * i as u32, champ: c, win: w, k, d, a, cs: 180 + 10 * i as u32, items: vec![3031, 3006, 3094, 3036, 0, 1055, 3340], spells: [4, 7], duration: 1650 + 60 * i as u32, created_ms: now_ms - i as u64 * 40 * 3_600_000, queue: 420, level: 15 }).collect();
+        .map(|(i, &(c, w, k, d, a))| library::GameRow { id: i as u64 + 1, vision: 18 + 3 * i as u32, dmg: 18_000 + 2_500 * i as u32, gold: 11_000 + 600 * i as u32, champ: c, win: w, k, d, a, cs: 180 + 10 * i as u32, items: vec![3031, 3006, 3094, 3036, 0, 1055, 3340], spells: [4, 7], duration: 1650 + 60 * i as u32, created_ms: now_ms - i as u64 * 40 * 3_600_000, queue: 420, level: 15, lane: if i == 2 { "Mid" } else { "ADC" } }).collect();
     base.profile = Some(library::Profile { name: "Blue Tester#EUW".into(), level: 312, icon: 29, ranks: vec![library::RankLine { queue: "Solo/Duo".into(), tier: "GOLD".into(), division: "II".into(), lp: 45, wins: 52, losses: 48 }, library::RankLine { queue: "Flex".into(), ..Default::default() }], games });
     base.patch = library::patch_notes(&ver);
     if let Some(a) = library::tier_list_aram() { base.tiers.insert("aram".into(), a); }
@@ -490,8 +501,11 @@ fn dump(out: &std::path::Path) {
     ]);
     if let Some(p) = base.profile.clone() { base.friend_profiles.insert("p1".into(), library::Profile { name: "Pote Un#EUW".into(), ..p }); }
     let mut imgs = img::Images::default();
-    let select = State { status: "Sélection des champions".into(), view: Some(view.clone()), ..clone_state(&base) };
+    let select = State { status: "Sélection des champions".into(), view: Some(view.clone()), undo: Some(None), ..clone_state(&base) };
     let mut ingame = State { status: "En partie · 10:10".into(), view: Some(view), game_time: Some(live.time), timers, live: Some(live), ..clone_state(&base) };
+    for (i, p) in ingame.live.clone().map(|l| l.players).unwrap_or_default().iter().enumerate() {
+        if let Some(n) = p.names.iter().find(|n| n.contains('#')) { ingame.scout.insert(n.clone(), library::Scout { rank: (i % 3 != 2).then(|| library::RankLine { queue: "Solo/Duo".into(), tier: if i % 2 == 0 { "GOLD".into() } else { "PLATINUM".into() }, division: "II".into(), ..Default::default() }), on_champ: ((i % 4) as u32 * 2, (i % 4) as u32) }); }
+    }
     if let (Some(b), Some(me)) = (base.builds.get(&format!("Jinx-ADC-{bt}")).cloned(), ingame.live.as_ref().and_then(|l| l.my().cloned())) {
         let live = ingame.live.clone().unwrap();
         let plan = shop::plan(&data, &live, &b);
@@ -501,13 +515,15 @@ fn dump(out: &std::path::Path) {
     ingame.series = (0..20).map(|i| { let t = 30. * (i + 1) as f32; (t, (t * 11.) as u32 + 2500, (t * 10.2) as u32 + 2500 + if i > 12 { 900 } else { 0 }, ((t / 60. - 1.5).max(0.) * 5.6) as u32) }).collect();
     ingame.recent.push_back(Notice { text: "Beaucoup de soins en face (Soraka, Vladimir). Option anti-soin : Marque du bourreau ou Rappel mortel.".into(), kind: Kind::Item, icons: vec![img::Icon::Champ("Soraka".into()), img::Icon::Item(3123)] });
     ingame.recent.push_back(Notice { text: "Le Drake apparaît dans une minute.".into(), kind: Kind::Objective, icons: vec![] });
-    let idle = State { status: "En attente de League of Legends".into(), ..clone_state(&base) };
+    let mut idle = State { status: "En attente de League of Legends".into(), ..clone_state(&base) };
+    // Real Arena data for the champion page (needs the network), and the details of every fake game for matchups and duos.
+    if let Some(a) = builds::fetch_arena(222, &ver) { for g in &a.augments { for (aug, _) in &g.1 { img::Icon::Url(aug.icon.clone()).fetch(&ver); } } idle.arena.insert(222, a); }
     let mut ended = ingame.live.clone().unwrap();
     ended.events.push(game::Event { id: 99, name: "GameEnd".into(), time: ended.time, result: "Win".into(), ..Default::default() });
     let after = State { status: "Fin de partie".into(), recap: recap::recap(&ended, "GOLD"), ..clone_state(&base) };
     let shots: Vec<(&State, Vec<panel::Act>, &str)> = vec![
         (&select, vec![panel::Act::Nav(Page::Game)], "1-select"), (&select, vec![panel::Act::Nav(Page::Game)], "1b-select-scrolled"), (&ingame, vec![panel::Act::Nav(Page::Game)], "2-live"), (&ingame, vec![panel::Act::Nav(Page::Game)], "2b-live-scrolled"), (&idle, vec![panel::Act::Nav(Page::Champions)], "3-champions"),
-        (&idle, vec![panel::Act::Nav(Page::Champions), panel::Act::Champ(222)], "4-champion"), (&idle, vec![panel::Act::Nav(Page::Tiers), panel::Act::Role(4)], "5-tiers"),
+        (&idle, vec![panel::Act::Nav(Page::Champions), panel::Act::Champ(222)], "4-champion"), (&idle, vec![panel::Act::Nav(Page::Champions), panel::Act::Champ(222)], "4b-champion-scrolled"), (&idle, vec![panel::Act::Nav(Page::Tiers), panel::Act::Role(4)], "5-tiers"),
         (&idle, vec![panel::Act::Nav(Page::Items), panel::Act::Cat(1)], "6-items"), (&idle, vec![panel::Act::Nav(Page::Profile)], "7-profile"), (&idle, vec![panel::Act::Nav(Page::Settings)], "8-settings"),
         (&after, vec![panel::Act::Nav(Page::Game)], "1c-recap"), (&idle, vec![panel::Act::Nav(Page::Items), panel::Act::Cat(1), panel::Act::Compare(3031), panel::Act::Compare(3036)], "6b-items-compare"),
         (&idle, vec![panel::Act::Nav(Page::Profile)], "7b-profile-scrolled"), (&idle, vec![panel::Act::Nav(Page::Profile)], "7c-profile-mid"), (&idle, vec![panel::Act::Nav(Page::Settings)], "8b-settings-scrolled"),
@@ -516,13 +532,14 @@ fn dump(out: &std::path::Path) {
         (&select, vec![panel::Act::Nav(Page::Game)], "15-dark-select"), (&idle, vec![panel::Act::Nav(Page::Tiers)], "16-dark-tiers"), (&ingame, vec![panel::Act::Nav(Page::Game)], "16b-dark-live"), (&idle, vec![panel::Act::Nav(Page::Profile)], "16c-dark-profile"),
         (&idle, vec![panel::Act::Nav(Page::Profile)], "17-search"), (&idle, vec![panel::Act::Nav(Page::Items), panel::Act::Cat(1)], "18-tooltip"),
         (&idle, vec![panel::Act::Nav(Page::Tiers), panel::Act::Sidebar], "19-sidebar-open"),
-        (&idle, vec![panel::Act::Nav(Page::Tiers), panel::Act::Role(6)], "21-tiers-aram"), (&idle, vec![panel::Act::Nav(Page::Profile), panel::Act::Game(1)], "22-game-detail"),
+        (&idle, vec![panel::Act::Nav(Page::Tiers), panel::Act::Role(6)], "21-tiers-aram"), (&idle, vec![panel::Act::Nav(Page::Profile), panel::Act::Game(1)], "22-game-detail"), (&idle, vec![panel::Act::Nav(Page::Profile)], "24-tour"),
     ];
     let mut timings = String::new();
     for (st, acts, name) in shots {
         let mut p = Panel::new(1.);
         panel::set_theme(if name.contains("dark") { 2 } else { 1 });
         if name.contains("search") { p.query = "ja".into(); }
+        if name.contains("tour") { p.tour = Some(1); }
         // The mouse over the first item of the grid, for its tooltip.
         if name.contains("tooltip") { p.mouse = (128, 134); }
         // The quiz draws its question on the first paint: answer it after that.
@@ -648,7 +665,7 @@ fn main() {
         app.tray(NIM_ADD);
         APP.with(|a| *a.borrow_mut() = Some(app));
         if std::env::args().any(|a| a == "--welcome") {
-            with_app(|a| { a.notice(Notice { text: "Blue est installé ! Clique sur son icône près de l'horloge pour ouvrir le menu.".into(), kind: Kind::Info, icons: Vec::new() }); a.show(true, true) });
+            with_app(|a| { a.panel.tour = Some(0); a.show(true, true) });
         }
         let worker = shared.clone();
         // A newer version on GitHub: say so once, the download is one click in the settings.
