@@ -34,6 +34,8 @@ pub struct Settings {
     pub text_size: u8,
     /// Favorite champions (Data Dragon ids), shown first.
     pub favorites: Vec<String>,
+    /// Friends (puuid) the player wants to hear about when they start a game.
+    pub fav_friends: Vec<String>,
     pub sidebar_open: bool,
     /// In game, a small line with the next objectives.
     pub strip: bool,
@@ -45,7 +47,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { voice: false, volume: 80, overlay: true, timers: true, items: true, coaching: true, auto_runes: true, auto_items: true, startup: true, muted: false, focus: false, auto_spells: true, flash_f: true, bubble_side: 0, bubble_size: 1, bubble_time: 1, theme: 0, text_size: 0, open_with: 0, build_rank: 0, streamer: false, favorites: Vec::new(), sidebar_open: false, window: None, strip: true, skills: true }
+        Settings { voice: false, volume: 80, overlay: true, timers: true, items: true, coaching: true, auto_runes: true, auto_items: true, startup: true, muted: false, focus: false, auto_spells: true, flash_f: true, bubble_side: 0, bubble_size: 1, bubble_time: 1, theme: 0, text_size: 0, open_with: 0, build_rank: 0, streamer: false, favorites: Vec::new(), fav_friends: Vec::new(), sidebar_open: false, window: None, strip: true, skills: true }
     }
 }
 
@@ -65,16 +67,17 @@ impl Settings {
                 "bubble_time" => s.bubble_time = v.parse::<u8>().unwrap_or(1).min(2), "theme" => s.theme = v.parse::<u8>().unwrap_or(0).min(2), "text_size" => s.text_size = v.parse::<u8>().unwrap_or(0).min(1), "open_with" => s.open_with = v.parse::<u8>().unwrap_or(0).min(1), "build_rank" => s.build_rank = v.parse::<u8>().unwrap_or(0).min(2), "streamer" => s.streamer = b,
                 "sidebar_open" => s.sidebar_open = b, "strip" => s.strip = b, "skills" => s.skills = b,
                 "window" => s.window = v.split_once(',').and_then(|(x, y)| Some((x.trim().parse().ok()?, y.trim().parse().ok()?))),
-                "favorites" => s.favorites = v.split(',').map(str::trim).filter(|x| !x.is_empty()).map(str::to_string).collect(), _ => {}
+                "favorites" => s.favorites = v.split(',').map(str::trim).filter(|x| !x.is_empty()).map(str::to_string).collect(),
+                "fav_friends" => s.fav_friends = v.split(',').map(str::trim).filter(|x| !x.is_empty()).map(str::to_string).collect(), _ => {}
             }
         }
         s
     }
     pub fn save(&self) {
         let b = |x: bool| if x { 1 } else { 0 };
-        let text = format!("voice={}\nvolume={}\noverlay={}\ntimers={}\nitems={}\ncoaching={}\nauto_runes={}\nauto_items={}\nstartup={}\nmuted={}\nfocus={}\nauto_spells={}\nflash_f={}\nbubble_side={}\nbubble_size={}\nbubble_time={}\ntheme={}\nfavorites={}\nsidebar_open={}\nwindow={}\nstrip={}\nskills={}\ntext_size={}\nopen_with={}\nbuild_rank={}\nstreamer={}\n",
+        let text = format!("voice={}\nvolume={}\noverlay={}\ntimers={}\nitems={}\ncoaching={}\nauto_runes={}\nauto_items={}\nstartup={}\nmuted={}\nfocus={}\nauto_spells={}\nflash_f={}\nbubble_side={}\nbubble_size={}\nbubble_time={}\ntheme={}\nfavorites={}\nsidebar_open={}\nwindow={}\nstrip={}\nskills={}\ntext_size={}\nopen_with={}\nbuild_rank={}\nstreamer={}\nfav_friends={}\n",
             b(self.voice), self.volume, b(self.overlay), b(self.timers), b(self.items), b(self.coaching), b(self.auto_runes), b(self.auto_items), b(self.startup), b(self.muted),
-            b(self.focus), b(self.auto_spells), b(self.flash_f), self.bubble_side, self.bubble_size, self.bubble_time, self.theme, self.favorites.join(","), b(self.sidebar_open), self.window.map(|(x, y)| format!("{x},{y}")).unwrap_or_default(), b(self.strip), b(self.skills), self.text_size, self.open_with, self.build_rank, b(self.streamer));
+            b(self.focus), b(self.auto_spells), b(self.flash_f), self.bubble_side, self.bubble_size, self.bubble_time, self.theme, self.favorites.join(","), b(self.sidebar_open), self.window.map(|(x, y)| format!("{x},{y}")).unwrap_or_default(), b(self.strip), b(self.skills), self.text_size, self.open_with, self.build_rank, b(self.streamer), self.fav_friends.join(","));
         let _ = std::fs::write(dir().join("settings.ini"), text);
     }
 }

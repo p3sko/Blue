@@ -273,6 +273,9 @@ pub fn run(s: Shared, cmds: Receiver<Cmd>, voice: Sender<Say>) {
     let mut imported = String::new();
     // Said once per session: full screen hides the bubbles.
     let mut warned_fullscreen = false;
+    // Favorite friends: their status at the last look (once a minute), to say when one starts a game.
+    let mut friends_at: Option<Instant> = None;
+    let mut friend_status: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     let mut tier_at = Instant::now() - Duration::from_secs(3600);
     let mut refresh_at: Option<Instant> = None;
     loop {
@@ -390,6 +393,21 @@ pub fn run(s: Shared, cmds: Receiver<Cmd>, voice: Sender<Say>) {
                 Some(c) => {
                     let phase = c.phase();
                     {
+                        if friends_at.map(|t| t.elapsed() >= Duration::from_secs(60)).unwrap_or(true) {
+                            friends_at = Some(Instant::now());
+                            if let Some(list) = crate::library::friends(&c) {
+                                let (favs, streamer, playing) = { let st = lock(&s); (st.settings.fav_friends.clone(), st.settings.streamer, st.game_time.is_some()) };
+                                for f in list.iter().filter(|f| favs.contains(&f.puuid)) {
+                                    let before = friend_status.insert(f.puuid.clone(), f.status.clone());
+                                    // Only a change seen by Blue counts (not the first look), and never during the player's own game.
+                                    if before.is_some_and(|b| b != "En partie") && f.status == "En partie" && !playing {
+                                        let who = if streamer { "Un pote favori".to_string() } else { f.name.split('#').next().unwrap_or("Un pote").to_string() };
+                                        notify(&s, &voice, format!("{who} lance une partie."), Kind::Info, Vec::new());
+                                    }
+                                }
+                                lock(&s).friends = Some(list);
+                            }
+                        }
                         let mode = crate::lcu::window_mode();
                         lock(&s).league_window = mode;
                         if phase == "ChampSelect" && mode == Some(0) && !warned_fullscreen && lock(&s).settings.overlay {

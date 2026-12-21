@@ -19,7 +19,11 @@ const SNOW: u32 = 0xE8ECEF;
 struct Card { text: String, kind: Kind, icons: Vec<Icon>, born: Instant }
 
 /// `side` 0 right / 1 left, `show_secs` how long a card stays; `scale` already includes the chosen size.
-pub struct Overlay { win: HWND, cards: Vec<Card>, font: HFONT, title: HFONT, scale: f32, base: f32, shown: bool, side: u8, show_secs: f32, strip: HWND, strip_text: Option<String> }
+pub struct Overlay { win: HWND, cards: Vec<Card>, font: HFONT, title: HFONT, scale: f32, base: f32, shown: bool, side: u8, show_secs: f32, strip: HWND, strip_text: Option<String>, board: HWND, board_on: bool, board_rows: Vec<BoardRow>, board_at: Instant }
+
+/// One player on the Tab board: champion, solo rank (already in words and color), and their games on this champion.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BoardRow { pub champ: String, pub ally: bool, pub rank: String, pub color: u32, pub extra: String }
 
 /// One color per kind of notice: void lilac for objectives, brass for items, ice for advice, ember for power spikes.
 pub fn accent(k: Kind) -> u32 { match k { Kind::Objective => 0xB59BDB, Kind::Item => 0xD9A94E, Kind::Coach => 0x86C8EC, Kind::Spike => 0xE88A4A, Kind::Skill => 0xA9C4D6, Kind::Info => 0x8A949E } }
@@ -35,8 +39,9 @@ impl Overlay {
             // Layered + transparent: clicks go to the game; no-activate: the game keeps the keyboard.
             let win = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("BlueOverlay"), w!("Blue"), WS_POPUP, 0, 0, 1, 1, None, None, inst, None).unwrap_or_default();
             let strip = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("BlueOverlay"), w!("Blue"), WS_POPUP, 0, 0, 1, 1, None, None, inst, None).unwrap_or_default();
+            let board = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("BlueOverlay"), w!("Blue"), WS_POPUP, 0, 0, 1, 1, None, None, inst, None).unwrap_or_default();
             let px = |v: f32| (v * scale) as i32;
-            Overlay { win, cards: Vec::new(), font: draw::font(px(15.), 500, false), title: draw::display(px(12.), false), scale, base: scale, shown: false, side: 0, show_secs: SHOW_SECS, strip, strip_text: None }
+            Overlay { win, cards: Vec::new(), font: draw::font(px(15.), 500, false), title: draw::display(px(12.), false), scale, base: scale, shown: false, side: 0, show_secs: SHOW_SECS, strip, strip_text: None, board, board_on: false, board_rows: Vec::new(), board_at: Instant::now() }
         }
     }
 
@@ -94,6 +99,60 @@ impl Overlay {
         cv.circle(pad as f32 + 3. * s, h as f32 / 2., 3.5 * s, accent(Kind::Objective), 1.);
         cv.text_alpha(text, self.title, SNOW, RECT { left: pad + (12. * s) as i32, top: 0, right: w - pad / 2, bottom: h }, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         cv
+    }
+
+    /// The Tab board: allies on the first line, enemies on the second, at the top of the screen above the game's own scoreboard.
+    pub fn render_board(&self, rows: &[BoardRow], imgs: &mut Images, version: &str) -> Canvas {
+        let s = self.base;
+        let px = |v: f32| (v * s) as i32;
+        let (cw, ch, gap, pad) = (px(210.), px(44.), px(8.), px(12.));
+        let w = pad * 2 + px(6.) + 5 * cw + 4 * gap;
+        let h = pad * 2 + 2 * ch + gap;
+        let mut cv = Canvas::new(w, h);
+        cv.clear(0, 0);
+        cv.rrect(0., 0., w as f32, h as f32, 10. * s, EDGE, 0.95);
+        cv.rrect(s, s, w as f32 - 2. * s, h as f32 - 2. * s, 9. * s, PLATE, 0.95);
+        let small = draw::font(px(12.), 400, false);
+        for (line, ally) in [(0, true), (1, false)] {
+            let y = pad + line * (ch + gap);
+            // Team color as a bar on the left: blue for allies, red for enemies.
+            cv.rrect(pad as f32, y as f32 + 6. * s, 3. * s, ch as f32 - 12. * s, 1.5 * s, if ally { 0x5B95F5 } else { 0xEB6158 }, 1.);
+            for (i, r) in rows.iter().filter(|r| r.ally == ally).take(5).enumerate() {
+                let x = pad + px(10.) + i as i32 * (cw + gap);
+                cv.rrect(x as f32, y as f32, cw as f32, ch as f32, 6. * s, 0x20242A, 0.9);
+                let icon = px(32.);
+                if let Some(im) = imgs.get(&Icon::Champ(r.champ.clone()), version, icon) { cv.image(x + px(6.), y + (ch - icon) / 2, im, icon as f32 * 0.2, 1.); }
+                let tx = x + px(46.);
+                cv.text_alpha(&r.rank, self.title, r.color, RECT { left: tx, top: y + px(5.), right: x + cw - px(6.), bottom: y + px(23.) }, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+                cv.text_alpha(&r.extra, small, 0xA9B3BC, RECT { left: tx, top: y + px(23.), right: x + cw - px(6.), bottom: y + ch - px(3.) }, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+            }
+        }
+        unsafe { let _ = DeleteObject(small); }
+        cv
+    }
+
+    /// Shows the Tab board (Some) or hides it (None). Redrawn only when its rows change.
+    pub fn board(&mut self, rows: Option<&[BoardRow]>, imgs: &mut Images, version: &str) {
+        let Some(rows) = rows else {
+            if self.board_on { unsafe { let _ = ShowWindow(self.board, SW_HIDE); } self.board_on = false; }
+            return;
+        };
+        // Same rows drawn less than a second ago: nothing to do (the timer ticks 20 times a second).
+        if self.board_on && self.board_rows == rows && self.board_at.elapsed().as_secs_f32() < 1. { return; }
+        self.board_rows = rows.to_vec();
+        self.board_at = Instant::now();
+        let cv = self.render_board(rows, imgs, version);
+        unsafe {
+            let mon = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY);
+            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let _ = GetMonitorInfoW(mon, &mut mi);
+            let r = mi.rcMonitor;
+            let pos = POINT { x: r.left + (r.right - r.left - cv.w) / 2, y: r.top + (12. * self.base) as i32 };
+            let blend = BLENDFUNCTION { BlendOp: 0, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: 1 };
+            let _ = UpdateLayeredWindow(self.board, None, Some(&pos), Some(&SIZE { cx: cv.w, cy: cv.h }), cv.dc, Some(&POINT::default()), COLORREF(0), Some(&blend), ULW_ALPHA);
+            if !self.board_on { let _ = ShowWindow(self.board, SW_SHOWNOACTIVATE); self.board_on = true; }
+            let _ = SetWindowPos(self.board, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
     }
 
     /// The cards as they look at `t`, or None when there are none.

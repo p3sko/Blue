@@ -15,7 +15,7 @@ pub enum Page { Game, Champions, Tiers, Items, Profile, Friends, Patch, Quiz, Se
 const PAGES: [(Page, &str); 9] = [(Page::Game, "Partie"), (Page::Champions, "Champions"), (Page::Tiers, "Tier list"), (Page::Items, "Objets"), (Page::Profile, "Profil"), (Page::Friends, "Potes"), (Page::Patch, "Patch"), (Page::Quiz, "Quiz"), (Page::Settings, "Réglages")];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Act { Close, Minimize, Mute, Toggle(usize), VolDown, VolUp, Test, ImportRunes, ImportItems, ImportSpells, CopyBuild, RunePage(usize), Quit, Uninstall, Nav(Page), Role(usize), Rank(usize), Cat(usize), Champ(u32), ChampRole(usize), Item(u32), Back, Refresh, Game(u64), Fav(u32), Compare(u32), QuizPick(usize), QuizNext, Friend(usize), Set(u8, u8), BugReport, Sidebar, FindChamp(u32), FindItem(u32), FindFriend(usize), Update, UndoImport, Tour(u8), Feedback(u8) }
+pub enum Act { Close, Minimize, Mute, Toggle(usize), VolDown, VolUp, Test, ImportRunes, ImportItems, ImportSpells, CopyBuild, RunePage(usize), Quit, Uninstall, Nav(Page), Role(usize), Rank(usize), Cat(usize), Champ(u32), ChampRole(usize), Item(u32), Back, Refresh, Game(u64), Fav(u32), Compare(u32), QuizPick(usize), QuizNext, Friend(usize), Set(u8, u8), BugReport, Sidebar, FindChamp(u32), FindItem(u32), FindFriend(usize), Update, UndoImport, Tour(u8), Feedback(u8), ShareRecap, FavFriend(usize) }
 
 /// Data a page needs that is not loaded yet; main.rs starts the loads after the paint.
 #[derive(Clone, Debug, PartialEq)]
@@ -135,6 +135,10 @@ pub struct Panel {
     pub focus: Option<usize>,
     /// The welcome tour's step, shown over the window after install.
     pub tour: Option<u8>,
+    /// Drawing the recap for an image to share: no button, a small signature instead.
+    pub exporting: bool,
+    /// Where the recap card was last drawn, in window pixels, for that image.
+    pub recap_rect: Option<RECT>,
     /// The build shown, as text for the clipboard.
     pub share: Option<String>,
 }
@@ -163,7 +167,7 @@ pub fn tier_fr(t: &str) -> &'static str {
 }
 fn tier_color(t: &str) -> u32 { readable(tier_raw(t)) }
 /// The rank's own color, for dark backgrounds.
-fn tier_raw(t: &str) -> u32 {
+pub fn tier_raw(t: &str) -> u32 {
     match t.to_ascii_uppercase().as_str() {
         "IRON" => 0x8E8781, "BRONZE" => 0xB07A5B, "SILVER" => 0xA9B4BE, "GOLD" => 0xD9A94E, "PLATINUM" => 0x4FB3A4, "EMERALD" => 0x3FAE73,
         "DIAMOND" => 0x7C9FE8, "MASTER" => 0xB070D0, "GRANDMASTER" => 0xD9534F, "CHALLENGER" => 0xF0D78C, _ => th().muted,
@@ -214,7 +218,7 @@ fn tooltip(d: &Data, icon: &Icon) -> Option<(String, String)> {
 impl Panel {
     pub fn new(scale: f32) -> Panel {
         let f = Fonts::new(scale);
-        Panel { scale, f, hits: Vec::new(), page: Page::Profile, scroll: [0; 9], content_h: 0, vp: RECT::default(), query: String::new(), role: 0, tier_role: 3, rank: None, cat: 0, champ: None, champ_role: None, item: None, wants: Vec::new(), rune_page: 0, share: None, game: None, friend: None, compare: Vec::new(), quiz: None, quiz_score: (0, 0), mouse: (-1, -1), side_open: false, focus: None, tour: None,
+        Panel { scale, f, hits: Vec::new(), page: Page::Profile, scroll: [0; 9], content_h: 0, vp: RECT::default(), query: String::new(), role: 0, tier_role: 3, rank: None, cat: 0, champ: None, champ_role: None, item: None, wants: Vec::new(), rune_page: 0, share: None, game: None, friend: None, compare: Vec::new(), quiz: None, quiz_score: (0, 0), mouse: (-1, -1), side_open: false, focus: None, tour: None, exporting: false, recap_rect: None,
             seed: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(7) | 1 }
     }
     pub fn width(&self) -> i32 { self.px(1020.) }
@@ -567,6 +571,12 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
             for t in &r.details { cc.text(t, f.small, th().ink, rect(self.px(16.), ly, cc.w - self.px(32.), self.px(20.)), L); ly += self.px(24.); }
             for g in &r.good { cc.text(&format!("✓  {g}"), f.small, th().green, rect(self.px(16.), ly, cc.w - self.px(32.), self.px(20.)), L); ly += self.px(24.); }
             for w in &r.work { cc.text(&format!("→  {w}"), f.small, th().gold, rect(self.px(16.), ly, cc.w - self.px(32.), self.px(20.)), L); ly += self.px(24.); }
+            self.recap_rect = Some(rect(self.vp.left, self.vp.top + top, cc.w, h));
+            if self.exporting {
+                cc.text("Blue · github.com/p3sko/Blue", f.small, th().muted, RECT { left: 0, top: top + h - self.px(30.), right: cc.w - self.px(16.), bottom: top + h - self.px(8.) }, DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
+            } else {
+                self.button(cc, rect(cc.w - self.px(186.), top + h - self.px(48.), self.px(170.), self.px(34.)), "Copier l'image", Act::ShareRecap);
+            }
             if lines == 0 { cc.text("Une partie dans les repères de ton rang sur tous les points.", f.small, th().muted, rect(self.px(16.), ly, cc.w, self.px(20.)), L); }
             top += h + self.px(12.);
         }
@@ -1578,18 +1588,24 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
                         }
                     }
                     if rows.len() > 1 {
+                        // Ranked by the week's average score (the recap's note), players without a game this week last.
+                        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+                        let tier_of = |fp: &crate::library::Profile| fp.ranks.iter().find(|r| r.queue == "Solo/Duo").map(|r| r.tier.clone()).unwrap_or_default();
+                        let mut rows: Vec<_> = rows.into_iter().map(|r| { let w = crate::recap::week_score(&r.1.games, &tier_of(r.1), now); (r, w) }).collect();
+                        rows.sort_by_key(|(_, w)| std::cmp::Reverse(w.map(|x| x as i64).unwrap_or(-1)));
                         let rh = self.px(28.);
                         let h = self.px(64.) + rows.len() as i32 * rh;
                         self.card_bg(cc, rect(0, y, cc.w, h));
-                        self.head(cc, "Toi et tes potes (20 dernières parties)", rect(self.px(16.), y + self.px(12.), cc.w, self.px(16.)));
-                        let cols = [self.px(16.), self.px(220.), self.px(380.), self.px(490.), self.px(590.), self.px(700.)];
-                        for (i, h) in ["Joueur", "Rang", "Victoires", "KDA", "CS/min", "Ensemble"].iter().enumerate() { cc.text(h, f.tiny, th().muted, rect(cols[i], y + self.px(38.), self.px(150.), self.px(18.)), L); }
+                        self.head(cc, "Toi et tes potes · classement de la semaine", rect(self.px(16.), y + self.px(12.), cc.w, self.px(16.)));
+                        let cols = [self.px(16.), self.px(220.), self.px(380.), self.px(490.), self.px(590.), self.px(700.), self.px(830.)];
+                        for (i, h) in ["Joueur", "Rang", "Victoires", "KDA", "CS/min", "Ensemble", "Note (7 j)"].iter().enumerate() { cc.text(h, f.tiny, th().muted, rect(cols[i], y + self.px(38.), self.px(150.), self.px(18.)), L); }
                         let mut ry = y + self.px(58.);
-                        for (name, fp, together) in &rows {
+                        for (pos, ((name, fp, together), week)) in rows.iter().enumerate() {
                             let refs: Vec<&crate::library::GameRow> = fp.games.iter().collect();
                             let (n, wr, kda, cs, _, _) = crate::recap::averages(&refs);
                             let solo = fp.ranks.iter().find(|r| r.queue == "Solo/Duo" && !r.tier.is_empty()).filter(|_| together.is_none() || !st.settings.streamer);
-                            cc.text(name, if together.is_none() { f.bold } else { f.body }, th().ink, rect(cols[0], ry, self.px(200.), rh), L);
+                            cc.text(&format!("{}. {name}", pos + 1), if together.is_none() { f.bold } else { f.body }, th().ink, rect(cols[0], ry, self.px(200.), rh), L);
+                            cc.text(&week.map(|w| w.to_string()).unwrap_or_else(|| "-".into()), f.bold, week.map(|w| if w >= 60 { th().green } else if w >= 40 { th().gold } else { th().red }).unwrap_or(th().muted), rect(cols[6], ry, self.px(90.), rh), L);
                             cc.text(&solo.map(|r| format!("{} {}", tier_fr(&r.tier), r.division)).unwrap_or_else(|| "Non classé".into()), f.small, solo.map(|r| tier_color(&r.tier)).unwrap_or(th().muted), rect(cols[1], ry, self.px(150.), rh), L);
                             let fr = |x: f32| format!("{x:.1}").replace('.', ",");
                             cc.text(&if n > 0 { pct(wr) } else { "-".into() }, f.small, if n > 0 { wr_color(wr) } else { th().muted }, rect(cols[2], ry, self.px(100.), rh), L);
@@ -1851,6 +1867,11 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
                 if n > 0 { cc.text(&format!("Ensemble : {n} · {:.0} %", w as f32 * 100. / n as f32), f.small, th().ink, RECT { left: x, top: ry + self.px(32.), right: x + cw - self.px(14.), bottom: ry + self.px(50.) }, DT_RIGHT | DT_SINGLELINE | DT_VCENTER); }
             }
             self.hc(rect(x, ry, cw, rh), Act::Friend(i));
+            // The star: a favorite friend gets a bubble when they start a game.
+            let fav = st.settings.fav_friends.contains(&fr.puuid);
+            let star = rect(x + cw - self.px(40.), ry + self.px(8.), self.px(30.), self.px(26.));
+            cc.text(if fav { "\u{E735}" } else { "\u{E734}" }, f.icon, if fav { th().gold } else { th().muted }, star, C);
+            self.hc(star, Act::FavFriend(i));
         }
         y + ((list.len() as i32 + cols - 1) / cols) * (rh + self.px(8.))
     }

@@ -53,6 +53,23 @@ pub fn recap(s: &Snapshot, tier: &str) -> Option<Recap> {
     Some(Recap { details, score, champ: me.champ.clone(), win, minutes, k: me.kills, d: me.deaths, a: me.assists, cs_min, vision_min, good, work })
 }
 
+/// The recap's score out of 100 for a game of the history: deaths, KDA, vision and (for laners) CS, against the rank's benchmark.
+pub fn game_score(g: &GameRow, tier: &str) -> u32 {
+    let b = bench(tier);
+    let minutes = (g.duration as f32 / 60.).max(1.);
+    let deaths = g.d as f32 * 30. / minutes.max(15.);
+    let kda = (g.k + g.a) as f32 / g.d.max(1) as f32;
+    let mut ratios = vec![b.deaths / deaths.max(0.5), kda / b.kda, (g.vision as f32 / minutes) / b.vision_min];
+    if !matches!(g.lane, "Jungle" | "Support") { ratios.push((g.cs as f32 / minutes) / b.cs_min); }
+    (ratios.iter().map(|r| (r / 1.5).min(1.)).sum::<f32>() / ratios.len() as f32 * 100.).round() as u32
+}
+
+/// The average score of the last 7 days, None without a game in that week.
+pub fn week_score(games: &[GameRow], tier: &str, now_ms: u64) -> Option<u32> {
+    let week: Vec<u32> = weeks(games, now_ms).0.iter().map(|g| game_score(g, tier)).collect();
+    (!week.is_empty()).then(|| week.iter().sum::<u32>() / week.len() as u32)
+}
+
 /// Averages over games: (games, win rate, KDA, CS/min, deaths per game, vision/min).
 pub fn averages(games: &[&GameRow]) -> (usize, f32, f32, f32, f32, f32) {
     let n = games.len();
@@ -119,6 +136,16 @@ mod tests {
         // Vision 0,2/min and 9 deaths are the two furthest from the Gold benchmark.
         assert!(r.work.len() == 2 && r.work[0].starts_with("Vision 0,2/min") && r.work[1].starts_with("9 morts"), "{:?}", r.work);
         assert!(r.work.iter().all(|w| w.ends_with('.')), "sentences keep their final period");
+    }
+    #[test]
+    fn week_score_ranks_good_games_higher() {
+        let g = |k, d, cs, vision, ago_days: u64| GameRow { k, d, a: 5, cs, vision, duration: 1800, created_ms: 30 * 86_400_000 - ago_days * 86_400_000, lane: "Mid", ..Default::default() };
+        let now = 30 * 86_400_000;
+        let good = vec![g(10, 1, 240, 30, 1)];
+        let bad = vec![g(1, 9, 120, 8, 2)];
+        assert!(week_score(&good, "GOLD", now).unwrap() > week_score(&bad, "GOLD", now).unwrap());
+        // Older than a week: nothing to rank.
+        assert_eq!(week_score(&[g(10, 1, 240, 30, 9)], "GOLD", now), None);
     }
     #[test]
     fn lp_scores_order_ranks() {

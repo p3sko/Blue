@@ -41,6 +41,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 const WM_TRAY: u32 = 0x8002;
 const TIMER_OVERLAY: usize = 2;
+/// In game only: checks whether Tab is held over the game, for the board.
+const TIMER_BOARD: usize = 3;
 
 struct App {
     shared: Shared,
@@ -150,6 +152,42 @@ impl App {
         }
     }
 
+    /// Tab held while the game has the focus: the board with the 10 players' ranks; released: hidden.
+    fn board_tick(&mut self) {
+        let held = unsafe { GetAsyncKeyState(0x09) } as u16 & 0x8000 != 0;
+        let over_game = unsafe {
+            let mut class = [0u16; 32];
+            let n = GetClassNameW(GetForegroundWindow(), &mut class);
+            String::from_utf16_lossy(&class[..n.max(0) as usize]) == "RiotWindowClass"
+        };
+        let (rows, wants) = {
+            let st = lock(&self.shared);
+            let set = &st.settings;
+            if !(held && over_game) || !set.overlay || set.muted || set.streamer { (None, Vec::new()) } else {
+                let mut wants = Vec::new();
+                let rows = st.live.as_ref().zip(st.data.as_ref()).map(|(live, d)| {
+                    let mine = live.my_team().to_string();
+                    live.players.iter().map(|p| {
+                        let id = p.names.iter().find(|n| n.contains('#'));
+                        let sc = id.and_then(|i| st.scout.get(i));
+                        if let (Some(i), None, Some(c)) = (id, sc, d.champs.get(&p.champ)) { wants.push(panel::Want::Scout(i.clone(), c.key)); }
+                        let (rank, color) = match sc.map(|s| &s.rank) {
+                            Some(Some(r)) => (format!("{} {}", panel::tier_fr(&r.tier), r.division), panel::tier_raw(&r.tier)),
+                            Some(None) => ("Non classé".to_string(), 0x9AA2AC),
+                            None => ("…".to_string(), 0x9AA2AC),
+                        };
+                        let extra = match sc.map(|s| s.on_champ) { Some((n, w)) if n > 0 => format!("{} · {n}/20 · {:.0} %", d.champ_name(&p.champ), w as f32 * 100. / n as f32), Some(_) => format!("{} · 1re fois", d.champ_name(&p.champ)), None => d.champ_name(&p.champ) };
+                        overlay::BoardRow { champ: p.champ.clone(), ally: p.team == mine, rank, color, extra }
+                    }).collect::<Vec<_>>()
+                });
+                (rows, wants)
+            }
+        };
+        if !wants.is_empty() { self.load(wants); }
+        let v = self.version();
+        self.overlay.board(rows.as_deref(), &mut self.imgs, &v);
+    }
+
     fn repaint(&self) { if self.shown { unsafe { let _ = InvalidateRect(self.win, None, false); } } }
 
     fn settings_changed(&mut self) {
@@ -208,6 +246,15 @@ impl App {
             Act::ImportItems => { let _ = self.cmds.send(Cmd::Items); }
             Act::ImportSpells => { let _ = self.cmds.send(Cmd::Spells); }
             Act::UndoImport => { let _ = self.cmds.send(Cmd::Undo); }
+            Act::FavFriend(i) => {
+                let mut st = lock(&self.shared);
+                if let Some(id) = st.friends.as_ref().and_then(|l| l.get(i)).map(|f| f.puuid.clone()) {
+                    let favs = &mut st.settings.fav_friends;
+                    if let Some(k) = favs.iter().position(|x| *x == id) { favs.remove(k); } else { favs.push(id); }
+                }
+                drop(st);
+                self.settings_changed();
+            }
             Act::Fav(key) => {
                 let mut st = lock(&self.shared);
                 let id = st.data.as_ref().and_then(|d| d.champ_by_key(key).map(|c| c.id.clone()));
@@ -247,6 +294,26 @@ impl App {
                 let msg = if set_clipboard(self.win, &text) { "Modèle d'avis copié : colle-le dans Discord (Ctrl+V) et complète-le." } else { "Impossible de copier le modèle." };
                 lock(&self.shared).info = msg.into();
                 self.notice(Notice { text: msg.into(), kind: Kind::Info, icons: Vec::new() });
+            }
+            Act::ShareRecap => {
+                // The recap card drawn once more without its button, cut out, and put on the clipboard as a picture.
+                self.panel.exporting = true;
+                let mut cv = draw::Canvas::new(self.panel.width(), self.panel.height());
+                { let st = lock(&self.shared); self.panel.paint(cv.dc, &st, &mut self.imgs); }
+                self.panel.exporting = false;
+                let ok = self.panel.recap_rect.map(|r| {
+                    // Only what is on the canvas (the card may be partly scrolled away).
+                    let r = RECT { left: r.left.max(0), top: r.top.max(0), right: r.right.min(cv.w), bottom: r.bottom.min(cv.h) };
+                    let (w, h) = (r.right - r.left, r.bottom - r.top);
+                    if w <= 0 || h <= 0 { return false; }
+                    let px = cv.px().to_vec();
+                    let crop: Vec<u32> = (0..h).flat_map(|y| px[((r.top + y) * cv.w + r.left) as usize..((r.top + y) * cv.w + r.right) as usize].iter().map(|p| p | 0xFF00_0000).collect::<Vec<_>>()).collect();
+                    set_clipboard_image(self.win, w, h, &crop)
+                }).unwrap_or(false);
+                let msg = if ok { "Image du bilan copiée : colle-la dans Discord (Ctrl+V)." } else { "Pas de bilan à copier pour l'instant." };
+                lock(&self.shared).info = msg.into();
+                self.notice(Notice { text: msg.into(), kind: Kind::Info, icons: Vec::new() });
+                self.repaint();
             }
             Act::Update => unsafe {
                 let url: Vec<u16> = format!("{}\0", install::download_url()).encode_utf16().collect();
@@ -294,6 +361,7 @@ impl App {
             // In game the window starts on the live board (Ctrl+Alt+M), hidden until asked for.
             // In game the window stays open behind the game (like Blitz), on the live board.
             if phase == "game" { self.panel.local(Act::Nav(panel::Page::Game)); }
+            unsafe { if phase == "game" { SetTimer(self.ctl, TIMER_BOARD, 50, None); } else { let _ = KillTimer(self.ctl, TIMER_BOARD); self.overlay.board(None, &mut self.imgs, ""); } }
             // "Open with League": the window comes up when the client starts.
             if self.last_phase == "off" && phase != "off" && !self.shown && lock(&self.shared).settings.open_with == 1 { self.show(true, false); }
             // Right after a game, its recap opens by itself (without taking the keyboard).
@@ -337,6 +405,36 @@ Dernier message : {info}
     engine::wake();
 }
 
+/// Puts a picture (top-down rows of 0xAARRGGBB) on the clipboard as a DIB, for pasting in Discord.
+fn set_clipboard_image(owner: HWND, w: i32, h: i32, px: &[u32]) -> bool {
+    use windows::Win32::System::DataExchange::*;
+    use windows::Win32::System::Memory::*;
+    let mut bytes: Vec<u8> = Vec::with_capacity(40 + px.len() * 4);
+    for v in [40u32] { bytes.extend_from_slice(&v.to_le_bytes()); }
+    bytes.extend_from_slice(&w.to_le_bytes());
+    bytes.extend_from_slice(&h.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&32u16.to_le_bytes());
+    bytes.extend_from_slice(&[0u8; 24]);
+    // A positive height means bottom-up rows.
+    for y in (0..h as usize).rev() { for p in &px[y * w as usize..(y + 1) * w as usize] { bytes.extend_from_slice(&p.to_le_bytes()); } }
+    unsafe {
+        if OpenClipboard(owner).is_err() { return false; }
+        let _ = EmptyClipboard();
+        let ok = (|| {
+            let g = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).ok()?;
+            let p = GlobalLock(g) as *mut u8;
+            if p.is_null() { return None; }
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
+            let _ = GlobalUnlock(g);
+            // CF_DIB: the clipboard owns the memory from here on.
+            SetClipboardData(8, HANDLE(g.0)).ok()
+        })().is_some();
+        let _ = CloseClipboard();
+        ok
+    }
+}
+
 /// Puts text on the Windows clipboard, for pasting in Discord.
 fn set_clipboard(owner: HWND, text: &str) -> bool {
     use windows::Win32::System::DataExchange::*;
@@ -366,6 +464,7 @@ unsafe extern "system" fn ctl_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
             1 => a.act(Act::Mute),
             _ => { let on = !a.shown; a.show(on, true) }
         }).is_some(),
+        WM_TIMER if wp.0 == TIMER_BOARD => with_app(|a| a.board_tick()).is_some(),
         WM_TIMER if wp.0 == TIMER_OVERLAY => with_app(|a| { let v = a.version(); if !a.overlay.tick(&mut a.imgs, &v) { let _ = KillTimer(a.ctl, TIMER_OVERLAY); } }).is_some(),
         WM_TRAY => with_app(|a| match (lp.0 & 0xFFFF) as u32 {
             WM_LBUTTONUP => { let on = !a.shown; a.show(on, true) }
@@ -535,7 +634,7 @@ fn dump(out: &std::path::Path) {
         (&select, vec![panel::Act::Nav(Page::Game)], "1-select"), (&select, vec![panel::Act::Nav(Page::Game)], "1b-select-scrolled"), (&ingame, vec![panel::Act::Nav(Page::Game)], "2-live"), (&ingame, vec![panel::Act::Nav(Page::Game)], "2b-live-scrolled"), (&idle, vec![panel::Act::Nav(Page::Champions)], "3-champions"),
         (&idle, vec![panel::Act::Nav(Page::Champions), panel::Act::Champ(222)], "4-champion"), (&idle, vec![panel::Act::Nav(Page::Champions), panel::Act::Champ(222)], "4b-champion-scrolled"), (&idle, vec![panel::Act::Nav(Page::Tiers), panel::Act::Role(4)], "5-tiers"),
         (&idle, vec![panel::Act::Nav(Page::Items), panel::Act::Cat(1)], "6-items"), (&idle, vec![panel::Act::Nav(Page::Profile)], "7-profile"), (&idle, vec![panel::Act::Nav(Page::Settings)], "8-settings"),
-        (&after, vec![panel::Act::Nav(Page::Game)], "1c-recap"), (&idle, vec![panel::Act::Nav(Page::Items), panel::Act::Cat(1), panel::Act::Compare(3031), panel::Act::Compare(3036)], "6b-items-compare"),
+        (&after, vec![panel::Act::Nav(Page::Game)], "1c-recap"), (&after, vec![panel::Act::Nav(Page::Game)], "1d-recap-export"), (&idle, vec![panel::Act::Nav(Page::Items), panel::Act::Cat(1), panel::Act::Compare(3031), panel::Act::Compare(3036)], "6b-items-compare"),
         (&idle, vec![panel::Act::Nav(Page::Profile)], "7b-profile-scrolled"), (&idle, vec![panel::Act::Nav(Page::Profile)], "7c-profile-mid"), (&idle, vec![panel::Act::Nav(Page::Settings)], "8b-settings-scrolled"),
         (&idle, vec![panel::Act::Nav(Page::Friends)], "10-friends"), (&idle, vec![panel::Act::Nav(Page::Friends), panel::Act::Friend(0)], "11-friend"),
         (&idle, vec![panel::Act::Nav(Page::Patch)], "12-patch"), (&idle, vec![panel::Act::Nav(Page::Quiz)], "13-quiz"), (&idle, vec![panel::Act::Nav(Page::Quiz), panel::Act::QuizPick(0)], "14-quiz-answered"),
@@ -551,6 +650,7 @@ fn dump(out: &std::path::Path) {
         panel::set_theme(std::env::var("BLUE_DUMP_THEME").ok().and_then(|v| v.parse().ok()).unwrap_or(if name.contains("dark") { 2 } else { 1 }));
         if name.contains("search") { p.query = "ja".into(); }
         if name.contains("tour") { p.tour = Some(1); }
+        if name.contains("export") { p.exporting = true; }
         // The mouse over the first item of the grid, for its tooltip.
         if name.contains("tooltip") { p.mouse = (128, 134); }
         // The quiz draws its question on the first paint: answer it after that.
@@ -606,6 +706,20 @@ fn dump(out: &std::path::Path) {
         } }
         let _ = bg.save_bmp(&out.join("9-notices.bmp"));
     }
+    // The Tab board, with the fake game's champions and made-up ranks.
+    let champs = ["Garen", "LeeSin", "Ahri", "Jinx", "Thresh", "Aatrox", "Warwick", "Vladimir", "Caitlyn", "Soraka"];
+    for c in champs { img::Icon::Champ(c.into()).fetch(&ver); }
+    let board_rows: Vec<overlay::BoardRow> = champs.iter().enumerate().map(|(i, c)| overlay::BoardRow { champ: c.to_string(), ally: i < 5, rank: if i % 3 == 2 { "Non classé".into() } else { format!("{} II", if i % 2 == 0 { "Or" } else { "Platine" }) }, color: if i % 3 == 2 { 0x9AA2AC } else if i % 2 == 0 { panel::tier_raw("GOLD") } else { panel::tier_raw("PLATINUM") }, extra: format!("{c} · {}/20 · 50 %", i % 4 * 2 + 1) }).collect();
+    let mut board = o.render_board(&board_rows, &mut imgs, &ver);
+    let mut bgb = draw::Canvas::new(board.w + 40, board.h + 40);
+    bgb.clear(0x3A4A3A, 255);
+    let src = board.px().to_vec();
+    for y in 0..board.h { for x in 0..board.w {
+        let p = src[(y * board.w + x) as usize];
+        let a = (p >> 24) as f32 / 255.;
+        if a > 0. { let un = |s: u32| (((p >> s & 255) as f32 / a).min(255.)) as u32; bgb.blend(x + 20, y + 20, un(16) << 16 | un(8) << 8 | un(0), a); }
+    } }
+    let _ = bgb.save_bmp(&out.join("25-board.bmp"));
     let mut strip = o.render_strip("Drake 11:40  ·  Héraut 15:00  ·  Nashor 20:00");
     let mut bg = draw::Canvas::new(strip.w + 40, strip.h + 40);
     bg.clear(0x3A4A3A, 255);
