@@ -24,18 +24,19 @@ Pas besoin de droits administrateur. Blue s'installe dans ton dossier utilisateu
 
 **En sélection des champions**, tout sur un écran :
 - runes, sorts, objets de départ, build et bottes pour ton champion, ton rôle et ton rang (stats Émeraude+ d'OP.GG, Lolalytics à côté) ;
-- import en un clic des runes, des objets (onglet Recommandés de la boutique) et des sorts ;
-- ton adversaire de voie, les bons choix et les counters, les bans conseillés, l'analyse des deux compositions, tes alliés et leur rang.
+- import automatique des runes, des objets (onglet Recommandés de la boutique) et des sorts, annulable en un clic ;
+- ton adversaire de voie, les bons choix et les counters, ton propre bilan contre lui, les bans conseillés, l'analyse des deux compositions, tes alliés et leur rang.
 
-**En partie**, des petites bulles discrètes sur le bord de l'écran :
-- objectifs une minute avant (Drake, Larves, Héraut, Nashor, âme du dragon) et un bandeau des timers ;
+**En partie**, des petites bulles discrètes au milieu à droite de l'écran :
+- objectifs une minute avant (Drake, Larves, Héraut, Nashor, âme du dragon) avec un rappel de vision, et un bandeau des timers qui dit aussi quoi acheter ;
+- le rang des 10 joueurs et leurs parties récentes sur leur champion ;
 - **quoi acheter maintenant** avec ton or, adapté à l'équipe adverse (anti-soin, résistances, pénétration), annoncé quand tu es mort ou quand l'objet devient finançable ;
 - pics de puissance, ordre des compétences, repères de farm et de vision ;
 - la voix est désactivée par défaut et **Ctrl+Alt+B** coupe tout.
 
-**Après la partie** : une note sur 100, ton point fort, deux axes de progrès, l'or des deux équipes minute par minute.
+**Après la partie** : une note sur 100, ta participation aux kills, ton face-à-face avec l'adversaire de voie, ton point fort, deux axes de progrès, l'or des deux équipes minute par minute.
 
-**Le reste de l'appli** : profil et courbe de LP, historique détaillé, tier list par rôle et par rang (ARAM compris), fiches des champions et des objets, potes, notes du patch, quiz.
+**Le reste de l'appli** : profil (courbe de LP, rôles joués, séries, meilleures heures, comparaison avec tes potes), historique détaillé, tier list par rôle et par rang (ARAM compris), fiches des champions et des objets (avec les augments Arena), potes et vos parties ensemble, notes du patch, quiz.
 
 Les bulles s'affichent si League tourne en **plein écran fenêtré** ; en plein écran exclusif, seule la voix passe.
 
