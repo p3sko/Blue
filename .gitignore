@@ -6,3 +6,13 @@ dist/
 # Kept on this PC only: the journal (local paths) and third-party pages saved for checks.
 .claude/
 tests/local/
+
+# Trailer: scripts are kept, renders and downloaded media are not.
+video/shots/
+video/logo/
+video/assets/
+video/audio/
+video/preview/
+video/*.mp4
+video/*.ecproj
+video/comp.jsx

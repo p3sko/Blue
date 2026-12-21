@@ -5,6 +5,9 @@
 
 <p align="center"><a href="https://github.com/p3sko/Blue/releases/latest/download/Blue-Setup.exe"><b>Télécharger Blue pour Windows</b></a></p>
 
+<p align="center"><a href="https://github.com/p3sko/Blue/releases/download/v1.1.0/Blue-trailer.mp4"><img src="docs/trailer.gif" width="720" alt="Aperçu du trailer de Blue : le logo 3D, puis la sélection des champions"></a></p>
+<p align="center"><a href="https://github.com/p3sko/Blue/releases/download/v1.1.0/Blue-trailer.mp4">▶ Voir le trailer complet, avec le son (39 s)</a></p>
+
 ---
 
 ## Installer

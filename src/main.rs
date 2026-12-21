@@ -536,8 +536,9 @@ fn dump(out: &std::path::Path) {
     ];
     let mut timings = String::new();
     for (st, acts, name) in shots {
-        let mut p = Panel::new(1.);
-        panel::set_theme(if name.contains("dark") { 2 } else { 1 });
+        // BLUE_DUMP_SCALE and BLUE_DUMP_THEME (1 light, 2 dark) render bigger, one-theme shots, for videos and the README.
+        let mut p = Panel::new(dump_scale());
+        panel::set_theme(std::env::var("BLUE_DUMP_THEME").ok().and_then(|v| v.parse().ok()).unwrap_or(if name.contains("dark") { 2 } else { 1 }));
         if name.contains("search") { p.query = "ja".into(); }
         if name.contains("tour") { p.tour = Some(1); }
         // The mouse over the first item of the grid, for its tooltip.
@@ -577,7 +578,7 @@ fn dump(out: &std::path::Path) {
     ic.clear(0, 0);
     ic.emblem(0., 0., 256., 1.);
     let _ = ic.save_bmp(&out.join("0-icon.bmp"));
-    let mut o = overlay::Overlay::new(1.);
+    let mut o = overlay::Overlay::new(dump_scale());
     let healers = vec![img::Icon::Champ("Soraka".into()), img::Icon::Champ("Vladimir".into()), img::Icon::Item(3123), img::Icon::Item(3033)];
     for i in &healers { i.fetch(&ver); }
     for (t, k, icons) in [("Le Drake apparaît dans une minute.", Kind::Objective, vec![]), ("Beaucoup de soins en face (Soraka, Vladimir). Option anti-soin : Marque du bourreau ou Rappel mortel.", Kind::Item, healers), ("10 min : 55 sbires (5,5/min), sous le repère de ton rang (6,0).", Kind::Coach, vec![img::Icon::Champ("Jinx".into())])] {
@@ -608,6 +609,8 @@ fn dump(out: &std::path::Path) {
 }
 
 /// The parts of a state the dump pages share (State itself is not Clone: it holds the live notice queue).
+fn dump_scale() -> f32 { std::env::var("BLUE_DUMP_SCALE").ok().and_then(|v| v.parse().ok()).unwrap_or(1.) }
+
 fn clone_state(s: &State) -> State {
     State { data: s.data.clone(), tier: s.tier.clone(), tiers: s.tiers.clone(), details: s.details.clone(), builds: s.builds.clone(), synergies: s.synergies.clone(), profile: s.profile.clone(),
         friends: s.friends.clone(), friend_profiles: s.friend_profiles.clone(), patch: s.patch.clone(), mates: s.mates.clone(),
