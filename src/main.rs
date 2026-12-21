@@ -241,6 +241,18 @@ impl App {
                 self.repaint();
             }
             Act::Quit => self.quit(),
+            Act::Feedback(0) => {
+                // GitHub's French form, with the version already filled in.
+                let url = format!("https://github.com/{}/issues/new?template=avis.yml&version={}", install::REPO, library::url_encode(&format!("{} · Windows", install::VERSION)));
+                let w: Vec<u16> = format!("{url}\0").encode_utf16().collect();
+                unsafe { windows::Win32::UI::Shell::ShellExecuteW(None, w!("open"), PCWSTR(w.as_ptr()), None, None, SW_SHOWNORMAL); }
+            }
+            Act::Feedback(_) => {
+                let text = format!("**Avis sur Blue {}**\n- Ce qui marche bien :\n- Ce qui ne marche pas :\n- Une idée :\n(Pour un bug : Réglages > Rapport de bug, puis envoie le zip créé sur le Bureau.)", install::VERSION);
+                let msg = if set_clipboard(self.win, &text) { "Modèle d'avis copié : colle-le dans Discord (Ctrl+V) et complète-le." } else { "Impossible de copier le modèle." };
+                lock(&self.shared).info = msg.into();
+                self.notice(Notice { text: msg.into(), kind: Kind::Info, icons: Vec::new() });
+            }
             Act::Update => unsafe {
                 let url: Vec<u16> = format!("{}\0", install::download_url()).encode_utf16().collect();
                 windows::Win32::UI::Shell::ShellExecuteW(None, w!("open"), PCWSTR(url.as_ptr()), None, None, SW_SHOWNORMAL);
@@ -515,7 +527,7 @@ fn dump(out: &std::path::Path) {
     ingame.series = (0..20).map(|i| { let t = 30. * (i + 1) as f32; (t, (t * 11.) as u32 + 2500, (t * 10.2) as u32 + 2500 + if i > 12 { 900 } else { 0 }, ((t / 60. - 1.5).max(0.) * 5.6) as u32) }).collect();
     ingame.recent.push_back(Notice { text: "Beaucoup de soins en face (Soraka, Vladimir). Option anti-soin : Marque du bourreau ou Rappel mortel.".into(), kind: Kind::Item, icons: vec![img::Icon::Champ("Soraka".into()), img::Icon::Item(3123)] });
     ingame.recent.push_back(Notice { text: "Le Drake apparaît dans une minute.".into(), kind: Kind::Objective, icons: vec![] });
-    let mut idle = State { status: "En attente de League of Legends".into(), ..clone_state(&base) };
+    let mut idle = State { status: "En attente de League of Legends".into(), update: Some("1.2.0".into()), league_window: Some(0), ..clone_state(&base) };
     // Real Arena data for the champion page (needs the network), and the details of every fake game for matchups and duos.
     if let Some(a) = builds::fetch_arena(222, &ver) { for g in &a.augments { for (aug, _) in &g.1 { img::Icon::Url(aug.icon.clone()).fetch(&ver); } } idle.arena.insert(222, a); }
     let mut ended = ingame.live.clone().unwrap();
@@ -673,9 +685,21 @@ fn main() {
         let worker = shared.clone();
         // A newer version on GitHub: say so once, the download is one click in the settings.
         let (upd, upd_voice) = (shared.clone(), voice.clone());
-        std::thread::spawn(move || if let Some(v) = install::newer_release() {
-            upd.lock().unwrap_or_else(|e| e.into_inner()).update = Some(v.clone());
-            engine::notify(&upd, &upd_voice, format!("Blue {v} est disponible : Réglages, puis « Télécharger la mise à jour »."), Kind::Info, Vec::new());
+        std::thread::spawn(move || {
+            let mut told = String::new();
+            loop {
+                if let Some(v) = install::newer_release() {
+                    upd.lock().unwrap_or_else(|e| e.into_inner()).update = Some(v.clone());
+                    // Never a bubble about it in the middle of a game: the dot on Settings is enough until the next check.
+                    let in_game = upd.lock().unwrap_or_else(|e| e.into_inner()).game_time.is_some();
+                    if v != told && !in_game {
+                        engine::notify(&upd, &upd_voice, format!("Blue {v} est disponible : Réglages, puis « Télécharger la mise à jour »."), Kind::Info, Vec::new());
+                        engine::wake();
+                        told = v;
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_secs(6 * 3600));
+            }
         });
         std::thread::spawn(move || engine::run(worker, rx, voice));
         let mut msg = MSG::default();

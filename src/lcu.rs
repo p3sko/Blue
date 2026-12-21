@@ -28,6 +28,16 @@ fn b64(s: &str) -> String {
     o
 }
 
+/// League's display mode from Config/game.cfg: 0 full screen, 1 windowed, 2 borderless. Blue's bubbles need 1 or 2.
+pub fn window_mode() -> Option<u8> {
+    let dir = client_dir().unwrap_or_else(|| PathBuf::from(r"C:\Riot Games\League of Legends"));
+    parse_window_mode(&std::fs::read_to_string(dir.join("Config").join("game.cfg")).ok()?)
+}
+
+fn parse_window_mode(cfg: &str) -> Option<u8> {
+    cfg.lines().find_map(|l| l.trim().strip_prefix("WindowMode=")).and_then(|v| v.trim().parse().ok())
+}
+
 /// The folder of the running LeagueClientUx.exe, wherever League is installed.
 fn client_dir() -> Option<PathBuf> {
     unsafe {
@@ -171,4 +181,6 @@ impl Lcu {
 mod tests {
     #[test]
     fn base64() { assert_eq!(super::b64("riot:abc"), "cmlvdDphYmM="); assert_eq!(super::b64("ab"), "YWI="); }
+    #[test]
+    fn window_mode_from_game_cfg() { assert_eq!(super::parse_window_mode("[General]\nWidth=1920\nWindowMode=0\n"), Some(0)); assert_eq!(super::parse_window_mode("[General]\n"), None); }
 }

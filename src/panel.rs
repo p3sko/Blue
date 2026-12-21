@@ -15,7 +15,7 @@ pub enum Page { Game, Champions, Tiers, Items, Profile, Friends, Patch, Quiz, Se
 const PAGES: [(Page, &str); 9] = [(Page::Game, "Partie"), (Page::Champions, "Champions"), (Page::Tiers, "Tier list"), (Page::Items, "Objets"), (Page::Profile, "Profil"), (Page::Friends, "Potes"), (Page::Patch, "Patch"), (Page::Quiz, "Quiz"), (Page::Settings, "Réglages")];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Act { Close, Minimize, Mute, Toggle(usize), VolDown, VolUp, Test, ImportRunes, ImportItems, ImportSpells, CopyBuild, RunePage(usize), Quit, Uninstall, Nav(Page), Role(usize), Rank(usize), Cat(usize), Champ(u32), ChampRole(usize), Item(u32), Back, Refresh, Game(u64), Fav(u32), Compare(u32), QuizPick(usize), QuizNext, Friend(usize), Set(u8, u8), BugReport, Sidebar, FindChamp(u32), FindItem(u32), FindFriend(usize), Update, UndoImport, Tour(u8) }
+pub enum Act { Close, Minimize, Mute, Toggle(usize), VolDown, VolUp, Test, ImportRunes, ImportItems, ImportSpells, CopyBuild, RunePage(usize), Quit, Uninstall, Nav(Page), Role(usize), Rank(usize), Cat(usize), Champ(u32), ChampRole(usize), Item(u32), Back, Refresh, Game(u64), Fav(u32), Compare(u32), QuizPick(usize), QuizNext, Friend(usize), Set(u8, u8), BugReport, Sidebar, FindChamp(u32), FindItem(u32), FindFriend(usize), Update, UndoImport, Tour(u8), Feedback(u8) }
 
 /// Data a page needs that is not loaded yet; main.rs starts the loads after the paint.
 #[derive(Clone, Debug, PartialEq)]
@@ -384,6 +384,8 @@ impl Panel {
             cv.text(glyph, f.icon_small, if on { th().teal } else { th().muted }, rect(x + self.px(12.), ty, self.px(16.), r.bottom - ty - self.px(2.)), L);
             cv.text(name, f.body, col, rect(x + self.px(34.), ty, tw - self.px(34.), r.bottom - ty - self.px(2.)), L);
             if on { cv.rrect((x + self.px(10.)) as f32, (bar - self.px(3.)) as f32, (tw - self.px(20.)) as f32, 2.5 * s, 1. * s, th().teal, 1.); }
+            // A dot on Settings when a new version is out, until it is installed.
+            if p == Page::Settings && st.update.is_some() { cv.circle((x + tw - self.px(8.)) as f32, (ty + self.px(12.)) as f32, 4. * s, th().red, 1.); labels.push((r, "Une nouvelle version de Blue est disponible")); }
             self.hits.push((r, Act::Nav(p)));
             x += tw;
         }
@@ -2012,6 +2014,23 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
         if !st.info.is_empty() { cc.text(&st.info, f.small, th().teal, rect(0, y, cc.w, self.px(20.)), L); y += self.px(28.); }
         cc.text("Données : Riot Data Dragon et notes de patch, statistiques publiques OP.GG (Lolalytics en secours). Blue ne lit que les API officielles du client et de la partie : jamais la mémoire du jeu ni l'écran.", f.small, th().muted, RECT { left: 0, top: y, right: cc.w, bottom: y + self.px(40.) }, DT_LEFT | DT_WORDBREAK);
         y += self.px(52.);
+        // Is League in a mode where the bubbles can show?
+        let (wl, wc) = match st.league_window {
+            Some(0) => ("League est en plein écran : les bulles ne peuvent pas s'afficher. Passe en « Plein écran fenêtré » (Paramètres du jeu > Vidéo).", th().red),
+            Some(_) => ("League est en fenêtre ou en plein écran fenêtré : les bulles s'afficheront.", th().green),
+            None => ("Mode d'affichage de League inconnu (lance le client pour le vérifier).", th().muted),
+        };
+        self.card_bg(cc, rect(0, y, cc.w, self.px(64.)));
+        cc.text("Affichage de League", f.bold, th().ink, rect(self.px(20.), y + self.px(10.), self.px(400.), self.px(22.)), L);
+        cc.text(wl, f.small, wc, rect(self.px(20.), y + self.px(34.), cc.w - self.px(40.), self.px(20.)), L);
+        y += self.px(80.);
+        // Feedback: a French form on GitHub, or a ready-made message for Discord.
+        self.card_bg(cc, rect(0, y, cc.w, self.px(64.)));
+        cc.text("Ton avis sur Blue", f.bold, th().ink, rect(self.px(20.), y + self.px(10.), self.px(400.), self.px(22.)), L);
+        cc.text("Un bug, une idée, ce qui te plaît : chaque retour aide à améliorer Blue.", f.small, th().muted, rect(self.px(20.), y + self.px(34.), self.px(520.), self.px(20.)), L);
+        self.button(cc, rect(cc.w - self.px(380.), y + self.px(14.), self.px(176.), self.px(36.)), "Copier pour Discord", Act::Feedback(1));
+        self.button(cc, rect(cc.w - self.px(196.), y + self.px(14.), self.px(176.), self.px(36.)), "Donner mon avis", Act::Feedback(0));
+        y += self.px(80.);
         // Version, and the update when one is out.
         self.card_bg(cc, rect(0, y, cc.w, self.px(64.)));
         cc.text(&format!("Blue {}", crate::install::VERSION), f.bold, th().ink, rect(self.px(20.), y + self.px(10.), self.px(300.), self.px(22.)), L);

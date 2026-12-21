@@ -1,0 +1,35 @@
+name: Donner mon avis
+description: Un bug, une idée, ce qui te plaît dans Blue
+title: "Avis : "
+body:
+  - type: dropdown
+    id: type
+    attributes:
+      label: C'est plutôt…
+      options:
+        - Un bug
+        - Une idée
+        - Ce qui me plaît
+        - Autre chose
+    validations:
+      required: true
+  - type: textarea
+    id: avis
+    attributes:
+      label: Ton avis
+      description: Ce qui s'est passé, ce qui te manque, ou ce qui te plaît.
+    validations:
+      required: true
+  - type: textarea
+    id: etapes
+    attributes:
+      label: "Pour un bug : comment le refaire ?"
+      placeholder: "1. J'ouvre…  2. Je clique sur…  3. Il se passe…"
+  - type: input
+    id: version
+    attributes:
+      label: Version de Blue
+      placeholder: "1.1.0 · Windows"
+  - type: markdown
+    attributes:
+      value: "Pour un bug, joins le zip créé par **Réglages > Rapport de bug** (il est sur ton Bureau) : glisse-le dans le champ « Ton avis »."

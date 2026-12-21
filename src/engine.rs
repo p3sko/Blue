@@ -103,6 +103,8 @@ pub struct State {
     pub info: String,
     /// A newer Blue published on GitHub, found at startup.
     pub update: Option<String>,
+    /// League's display mode (game.cfg), read while the client runs: 0 means full screen, where bubbles cannot show.
+    pub league_window: Option<u8>,
     /// Arena builds by champion key.
     pub arena: std::collections::HashMap<u32, crate::builds::Arena>,
     /// After an import: the rune page in use before it (None when there was none), for the undo button.
@@ -257,6 +259,8 @@ pub fn run(s: Shared, cmds: Receiver<Cmd>, voice: Sender<Say>) {
     let mut lcu: Option<Lcu> = None;
     let mut select_key = String::new();
     let mut imported = String::new();
+    // Said once per session: full screen hides the bubbles.
+    let mut warned_fullscreen = false;
     let mut tier_at = Instant::now() - Duration::from_secs(3600);
     let mut refresh_at: Option<Instant> = None;
     loop {
@@ -373,6 +377,12 @@ pub fn run(s: Shared, cmds: Receiver<Cmd>, voice: Sender<Say>) {
                 Some(c) => {
                     let phase = c.phase();
                     {
+                        let mode = crate::lcu::window_mode();
+                        lock(&s).league_window = mode;
+                        if phase == "ChampSelect" && mode == Some(0) && !warned_fullscreen && lock(&s).settings.overlay {
+                            warned_fullscreen = true;
+                            notify(&s, &voice, "League est en plein écran : les bulles de Blue ne pourront pas s'afficher. Passe en « Plein écran fenêtré » (Paramètres du jeu > Vidéo > Mode fenêtre).".into(), Kind::Info, Vec::new());
+                        }
                         set_status(&s, phase_fr(&phase));
                         if tier_at.elapsed() > Duration::from_secs(600) { lock(&s).tier = c.tier(); tier_at = Instant::now(); }
                         if phase == "ChampSelect" {
