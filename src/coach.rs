@@ -31,6 +31,9 @@ pub struct Coach {
     /// Deaths of the player, by killer champion.
     deaths_by: std::collections::HashMap<String, u32>,
     seen_events: u64,
+    /// Items at the last look (a change means the player just shopped), and kills+assists at the last death (no change: deaths in a row).
+    last_items: Vec<u32>,
+    ka_at_death: Option<u32>,
 }
 
 /// Defensive answers by the player's class, against magic then physical damage.
@@ -177,6 +180,43 @@ impl Coach {
         }
         self.seen_events = s.events.iter().map(|e| e.id + 1).max().unwrap_or(self.seen_events);
 
+        // Gold gap with the lane opponent, on item value (all visible on the scoreboard), every 5 minutes from 8.
+        let value = |items: &[u32]| items.iter().map(|i| d.items.get(i).map(|x| x.gold).unwrap_or(0) as i64).sum::<i64>();
+        if let Some(opp) = enemies.iter().find(|e| !me.position.is_empty() && e.position == me.position) {
+            let gap = value(&me.items) - value(&opp.items);
+            let bucket = ((min - 8.) / 5.).floor();
+            if min >= 8. && (min - 8.) % 5. < 1. && gap.abs() >= 800 {
+                let who = d.champ_name(&opp.champ);
+                let text = if gap > 0 { format!("{gap} po d'objets d'avance sur {who} : bon moment pour mettre la pression ou aider ailleurs.") } else { format!("{who} a {} po d'objets de plus que toi : jouer prudemment ou demander de l'aide sont des options.", -gap) };
+                self.once(&mut out, &format!("gap{bucket}"), text, icons(d, &[opp.champ.clone()], &[]));
+            }
+        }
+        // Control ward: right after shopping, without one, at most every 6 minutes.
+        let shopped = !self.last_items.is_empty() && me.items.iter().any(|i| !self.last_items.contains(i));
+        self.last_items = me.items.clone();
+        if shopped && min >= 6. && !me.items.contains(&2055) {
+            self.once(&mut out, &format!("ward{}", (min / 6.) as u32), "Pas de balise de contrôle sur toi : 75 po pour voir les objectifs, c'est souvent rentable.".into(), icons(d, &[], &[2055]));
+        }
+        // Two deaths in a row (no kill or assist in between): one tip to steady the game.
+        let ka = me.kills + me.assists;
+        if me.dead && self.said.insert(format!("dead{}", me.deaths)) {
+            if self.ka_at_death == Some(ka) && me.deaths >= 2 {
+                self.once(&mut out, &format!("streak{}", me.deaths), "Deux morts d'affilée : jouer plus près de ta tour ou attendre ton équipe quelques minutes sont des options.".into(), Vec::new());
+            }
+            self.ka_at_death = Some(ka);
+        }
+        // Farm dropping off at 15 and 25 minutes, for laners.
+        for mark in [15u32, 25] {
+            if laner && min >= mark as f32 && min < mark as f32 + 1. {
+                let rate = me.cs as f32 / min;
+                let target = cs_target(&p.tier);
+                if rate < target * 0.85 {
+                    let fr = |x: f32| format!("{x:.1}").replace('.', ",");
+                    self.once(&mut out, &format!("farm{mark}"), format!("{} CS/min à {mark} min, sous le repère de ton rang ({}) : les vagues sur les côtés rapportent de l'or sans trop de risque.", fr(rate), fr(target)), Vec::new());
+                }
+            }
+        }
+
         // Vision for supports.
         if me.position == "UTILITY" && min >= 15. && min < 16. && me.ward_score < 15. {
             self.once(&mut out, "vision", format!("Score de vision {:.0} à 15 min : une balise de contrôle de plus change souvent les objectifs.", me.ward_score), icons(d, &[], &[2055]));
@@ -237,5 +277,23 @@ mod tests {
         let tips = Coach::default().fresh(&s, &sample(), &Profile { tier: "GOLD".into() });
         let cs = tips.iter().find(|t| t.key == "cs10").unwrap();
         assert!(cs.text.contains("55 sbires") && cs.text.contains("sous le repère"), "{}", cs.text);
+    }
+    #[test]
+    fn two_deaths_in_a_row_and_farm_dropping() {
+        let snap = |t: f64, deaths: u32, cs: u32| {
+            let mut v = fixture();
+            v["gameData"]["gameTime"] = serde_json::json!(t);
+            for p in v["allPlayers"].as_array_mut().unwrap() { p["level"] = serde_json::json!(5); }
+            v["allPlayers"][3]["isDead"] = serde_json::json!(true);
+            v["allPlayers"][3]["scores"] = serde_json::json!({"kills": 1, "deaths": deaths, "assists": 1, "creepScore": cs, "wardScore": 10.0});
+            Snapshot::parse(&v).unwrap()
+        };
+        let (d, p) = (sample(), Profile { tier: "GOLD".into() });
+        let mut c = Coach::default();
+        assert!(!c.fresh(&snap(400., 1, 60), &d, &p).iter().any(|t| t.key.starts_with("streak")));
+        // Died again without a kill or assist in between.
+        assert!(c.fresh(&snap(480., 2, 70), &d, &p).iter().any(|t| t.key == "streak2"));
+        // 15 min with 60 CS is 4 CS/min, under 85 % of Gold's 6.
+        assert!(Coach::default().fresh(&snap(905., 2, 60), &d, &p).iter().any(|t| t.key == "farm15"));
     }
 }

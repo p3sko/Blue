@@ -21,7 +21,7 @@ pub enum Act { Close, Minimize, Mute, Toggle(usize), VolDown, VolUp, Test, Impor
 #[derive(Clone, Debug, PartialEq)]
 pub enum Want { Tiers(String), Detail(String), Build(String, String, String), Synergy(String, String, String), Profile, Game(u64), Friends, FriendProfile(String), Patch, Mate(String), Lola(String, String), Scout(String, u32), Timeline(u64), Arena(u32) }
 
-pub const TOGGLES: [(&str, &str); 12] = [
+pub const TOGGLES: [(&str, &str); 13] = [
     ("Voix", "Blue lit ses annonces à voix haute. Désactivée, il ne parle jamais."),
     ("Bulles en jeu", "Petites cartes sur le bord droit de l'écran, sans prendre la souris ni le clavier."),
     ("Timers d'objectifs", "Drake, Larves, Héraut, Nashor : une annonce, une minute avant."),
@@ -34,11 +34,13 @@ pub const TOGGLES: [(&str, &str); 12] = [
     ("Sorts auto", "Importe les sorts d'invocateur au verrouillage, Flash sur ta touche."),
     ("Ordre des compétences", "À chaque niveau, la compétence que le build monte (Q, W, E ou R)."),
     ("Bandeau des timers", "En partie, une petite ligne avec les prochains objectifs, au-dessus des bulles."),
+    ("Mode streamer", "Cache les pseudos et les rangs des autres joueurs, et ton pseudo, partout dans Blue."),
 ];
 /// Choices with several values: (setting id for Act::Set, label, values).
-const CHOICES: [(u8, &str, &[&str]); 6] = [
+const CHOICES: [(u8, &str, &[&str]); 8] = [
     (0, "Flash sur la touche", &["D", "F"]), (1, "Bulles : côté", &["Droite", "Gauche"]), (2, "Bulles : taille", &["Petites", "Normales", "Grandes"]),
     (3, "Bulles : durée", &["Courtes", "Normales", "Longues"]), (4, "Thème", &["Comme Windows", "Clair", "Sombre"]), (5, "Taille du texte", &["Normale", "Grande"]),
+    (6, "Ouvrir Blue", &["Au démarrage de Windows", "Quand League s'ouvre"]), (7, "Stats des builds", &["Émeraude+", "Mon rang", "Rang au-dessus"]),
 ];
 /// The three screens shown once, right after install.
 const TOUR: [(&str, &str); 3] = [
@@ -150,7 +152,7 @@ const C: DRAW_TEXT_FORMAT = DRAW_TEXT_FORMAT(DT_CENTER.0 | DT_SINGLELINE.0 | DT_
 
 pub fn toggle_value(st: &State, i: usize) -> bool {
     let s = &st.settings;
-    [s.voice, s.overlay, s.timers, s.items, s.coaching, s.auto_runes, s.auto_items, s.startup, s.focus, s.auto_spells, s.skills, s.strip][i]
+    [s.voice, s.overlay, s.timers, s.items, s.coaching, s.auto_runes, s.auto_items, s.startup, s.focus, s.auto_spells, s.skills, s.strip, s.streamer][i]
 }
 
 pub fn tier_fr(t: &str) -> &'static str {
@@ -640,7 +642,7 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
                 let tx = fx + face + self.px(12.);
                 cc.text(&name, f.bold, if p.dead { th().muted } else { th().ink }, rect(tx, ry + self.px(5.), self.px(110.), self.px(20.)), L);
                 // Scouting: the solo rank of the player behind the champion, looked up from the name on the scoreboard.
-                if let Some(id) = p.names.iter().find(|n| n.contains('#')) {
+                if let Some(id) = p.names.iter().find(|n| n.contains('#')).filter(|_| !st.settings.streamer) {
                     let nw = draw::text_width(cc.dc, &name, f.bold);
                     let (txt, rcol, champ_line) = match st.scout.get(id) {
                         Some(sc) => {
@@ -763,7 +765,8 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
         let Some(d) = st.data.clone() else { return top };
         let f = self.f;
         let s = self.scale;
-        let rank = crate::builds::BUILD_TIER;
+        let rank_s = crate::builds::build_tier(st.settings.build_rank, &st.tier);
+        let rank = rank_s.as_str();
         let role = v.position.to_uppercase();
         let gap = self.px(10.);
         // Header: champion, role, win rate, and the four actions.
@@ -772,7 +775,7 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
         pic(cc, imgs, ver, &Icon::Champ(v.champ_id.clone()), self.px(12.), top + self.px(8.), self.px(50.), 11. * s, 1.);
         cc.text(&v.champ, f.big, th().ink, rect(self.px(72.), top + self.px(8.), self.px(260.), self.px(26.)), L);
         let wr = v.build.as_ref().map(|b| format!(" · {} sur {} parties", pct(b.win_rate), thousands(b.games))).unwrap_or_default();
-        cc.text(&format!("{}{} · stats Émeraude+{wr}", if v.position.is_empty() { String::new() } else { role.clone() }, if st.tier.is_empty() { String::new() } else { format!(" · tu es {}", tier_fr(&st.tier)) }), f.small, th().muted, rect(self.px(72.), top + self.px(36.), cc.w - self.px(470.), self.px(18.)), L);
+        cc.text(&format!("{}{} · stats {} · {}{wr}", if v.position.is_empty() { String::new() } else { role.clone() }, if st.tier.is_empty() { String::new() } else { format!(" · tu es {}", tier_fr(&st.tier)) }, crate::builds::tier_label(rank), if v.source.is_empty() { "OP.GG" } else { v.source }), f.small, th().muted, rect(self.px(72.), top + self.px(36.), cc.w - self.px(if st.undo.is_some() { 630. } else { 480. }), self.px(18.)), L);
         if let Some(b) = &v.build {
             self.share = Some(crate::draft::share_text(&d, &v.champ, &v.position, "Émeraude+", b));
             let bw = self.px(90.);
@@ -859,9 +862,9 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
                 let info = st.mates.get(&m.puuid);
                 if info.is_none() { self.wants.push(Want::Mate(m.puuid.clone())); }
                 let name = info.map(|i| i.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| m.name.clone());
-                let short = name.split('#').next().unwrap_or("").to_string();
+                let short = if st.settings.streamer { String::new() } else { name.split('#').next().unwrap_or("").to_string() };
                 cc.text(if short.is_empty() { role_label(&crate::builds::opgg_position(&m.position).to_uppercase()) } else { &short }, f.small, th().ink, rect(self.px(44.), ry, c1 / 2 - self.px(50.), rh), L);
-                let (txt, col) = match info.and_then(|i| i.rank.clone()) { Some(r) => (format!("{} {}", tier_fr(&r.tier), r.division), tier_color(&r.tier)), None => (if info.is_some() { "Non classé".into() } else { "…".into() }, th().muted) };
+                let (txt, col) = match info.and_then(|i| i.rank.clone()).filter(|_| !st.settings.streamer) { Some(r) => (format!("{} {}", tier_fr(&r.tier), r.division), tier_color(&r.tier)), None => (if info.is_some() { "Non classé".into() } else { "…".into() }, th().muted) };
                 cc.text(&txt, f.small, col, rect(c1 / 2 - self.px(4.), ry, self.px(90.), rh), L);
                 let mut ix = c1 - self.px(12.) - 3 * self.px(24.);
                 for &k in info.map(|i| i.mains.as_slice()).unwrap_or(&[]) { if let Some(c) = d.champ_by_key(k) { pic(cc, imgs, ver, &Icon::Champ(c.id.clone()), ix, ry + self.px(4.), self.px(20.), 10. * s, 1.); } ix += self.px(24.); }
@@ -1076,10 +1079,11 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
         let mut roles: Vec<TierRow> = tiers.as_ref().map(|t| t.iter().filter(|r| r.key == c.key).cloned().collect()).unwrap_or_default();
         roles.sort_by(|a, b| b.games.cmp(&a.games));
         let role = self.champ_role.filter(|r| roles.iter().any(|x| x.position == *r)).map(str::to_string).or_else(|| roles.first().map(|r| r.position.clone())).unwrap_or_default();
-        // Builds from Emerald and above, whatever rank the tier figures above come from.
-        let key = format!("{}-{}-{}", c.id, role, crate::builds::BUILD_TIER);
+        // Builds from the tier chosen in the settings (Emerald+ by default).
+        let bt = crate::builds::build_tier(st.settings.build_rank, &st.tier);
+        let key = format!("{}-{}-{}", c.id, role, bt);
         let build = st.builds.get(&key).cloned();
-        if build.is_none() && !role.is_empty() { self.wants.push(Want::Build(c.id.clone(), role.to_lowercase(), crate::builds::BUILD_TIER.to_string())); }
+        if build.is_none() && !role.is_empty() { self.wants.push(Want::Build(c.id.clone(), role.to_lowercase(), bt.clone())); }
         let lola = st.builds.get(&format!("{}-{}-lola", c.id, role)).cloned();
         if lola.is_none() && !role.is_empty() { self.wants.push(Want::Lola(c.id.clone(), role.to_lowercase())); }
 
@@ -1397,7 +1401,7 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
             (0xFFFFFF, 0xD5DAE0)
         } else { self.card_bg(cc, rect(0, y, cc.w, head)); (th().ink, th().muted) };
         pic(cc, imgs, ver, &Icon::Profile(p.icon), self.px(18.), y + (head - self.px(72.)) / 2, self.px(72.), 36. * s, 1.);
-        cc.text(&p.name, f.huge, name_col, rect(self.px(106.), y + head / 2 - self.px(30.), self.px(300.), self.px(32.)), L);
+        cc.text(if st.settings.streamer { if own { "Ton profil" } else { "Un pote" } } else { &p.name }, f.huge, name_col, rect(self.px(106.), y + head / 2 - self.px(30.), self.px(300.), self.px(32.)), L);
         cc.text(&format!("Niveau {}{}", p.level, main.as_ref().filter(|_| banner).and_then(|m| d.champs.get(m)).map(|c| format!(" · main {}", c.name)).unwrap_or_default()), f.body, sub_col, rect(self.px(106.), y + head / 2 + self.px(4.), self.px(300.), self.px(20.)), L);
         if own { self.button(cc, rect(cc.w - self.px(136.), y + head / 2 - self.px(17.), self.px(118.), self.px(34.)), "Actualiser", Act::Refresh); }
         let mut rx = self.px(400.);
@@ -1569,7 +1573,7 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
                     let mut rows: Vec<(String, &crate::library::Profile, Option<(u32, u32)>)> = vec![("Toi".to_string(), p, None)];
                     for (i, fr) in list.iter().enumerate().take(6) {
                         match st.friend_profiles.get(&fr.puuid) {
-                            Some(fp) => rows.push((fr.name.split('#').next().unwrap_or("").to_string(), fp, Some(crate::insights::duo(&p.games, &st.game_details, &fr.name)))),
+                            Some(fp) => rows.push((if st.settings.streamer { format!("Pote {}", i + 1) } else { fr.name.split('#').next().unwrap_or("").to_string() }, fp, Some(crate::insights::duo(&p.games, &st.game_details, &fr.name)))),
                             None => self.wants.push(Want::FriendProfile(i.to_string())),
                         }
                     }
@@ -1584,7 +1588,7 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
                         for (name, fp, together) in &rows {
                             let refs: Vec<&crate::library::GameRow> = fp.games.iter().collect();
                             let (n, wr, kda, cs, _, _) = crate::recap::averages(&refs);
-                            let solo = fp.ranks.iter().find(|r| r.queue == "Solo/Duo" && !r.tier.is_empty());
+                            let solo = fp.ranks.iter().find(|r| r.queue == "Solo/Duo" && !r.tier.is_empty()).filter(|_| together.is_none() || !st.settings.streamer);
                             cc.text(name, if together.is_none() { f.bold } else { f.body }, th().ink, rect(cols[0], ry, self.px(200.), rh), L);
                             cc.text(&solo.map(|r| format!("{} {}", tier_fr(&r.tier), r.division)).unwrap_or_else(|| "Non classé".into()), f.small, solo.map(|r| tier_color(&r.tier)).unwrap_or(th().muted), rect(cols[1], ry, self.px(150.), rh), L);
                             let fr = |x: f32| format!("{x:.1}").replace('.', ",");
@@ -1779,7 +1783,7 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
             for l in players {
                 if let Some(c) = d.champ_by_key(l.champ) { pic(cc, imgs, ver, &Icon::Champ(c.id.clone()), self.px(16.), ry + self.px(4.), self.px(38.), 8. * s, 1.); }
                 for (i, sp) in l.spells.iter().enumerate() { if let Some(id) = d.spell_ids.get(sp) { pic(cc, imgs, ver, &Icon::Spell(id.clone()), self.px(58.), ry + self.px(4.) + i as i32 * self.px(20.), self.px(18.), 3. * s, 1.); } }
-                cc.text(if l.name.is_empty() { "Joueur" } else { &l.name }, f.bold, th().ink, rect(self.px(82.), ry + self.px(2.), self.px(150.), self.px(20.)), L);
+                cc.text(if l.name.is_empty() || st.settings.streamer { "Joueur" } else { &l.name }, f.bold, th().ink, rect(self.px(82.), ry + self.px(2.), self.px(150.), self.px(20.)), L);
                 cc.text(&format!("{} / {} / {} · niv. {}", l.k, l.d, l.a, l.level), f.small, th().muted, rect(self.px(82.), ry + self.px(22.), self.px(150.), self.px(18.)), L);
                 cc.text(&format!("{} CS · {} po · vision {}", l.cs, thousands(l.gold), l.vision), f.small, th().ink, rect(self.px(236.), ry, self.px(220.), self.px(44.)), L);
                 let bw = self.px(110.) as f32;
@@ -1836,7 +1840,8 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
             self.card_bg(cc, rect(x, ry, cw, rh));
             let off = fr.status == "Hors ligne";
             pic(cc, imgs, ver, &Icon::Profile(fr.icon), x + self.px(12.), ry + self.px(10.), self.px(40.), 20. * s, if off { 0.45 } else { 1. });
-            cc.text(&fr.name, f.bold, if off { th().muted } else { th().ink }, rect(x + self.px(62.), ry + self.px(10.), cw - self.px(70.), self.px(20.)), L);
+            let shown = if st.settings.streamer { format!("Pote {}", i + 1) } else { fr.name.clone() };
+            cc.text(&shown, f.bold, if off { th().muted } else { th().ink }, rect(x + self.px(62.), ry + self.px(10.), cw - self.px(70.), self.px(20.)), L);
             let col = match fr.status.as_str() { "En partie" | "En sélection" | "En file" => th().gold, "Hors ligne" => th().muted, "Absent" | "Mobile" => readable(0xD98A1C), _ => th().green };
             cc.circle((x + self.px(68.)) as f32, (ry + self.px(41.)) as f32, 4. * s, col, 1.);
             cc.text(&fr.status, f.small, col, rect(x + self.px(78.), ry + self.px(32.), cw - self.px(90.), self.px(18.)), L);
@@ -1986,7 +1991,7 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
         y += self.px(24.);
         // Choices: Flash key, bubbles, theme.
         let set = &st.settings;
-        let current = [set.flash_f as u8, set.bubble_side, set.bubble_size, set.bubble_time, set.theme, set.text_size];
+        let current = [set.flash_f as u8, set.bubble_side, set.bubble_size, set.bubble_time, set.theme, set.text_size, set.open_with, set.build_rank];
         let ch = self.px(16.) + CHOICES.len() as i32 * self.px(46.);
         self.card_bg(cc, rect(0, y, cc.w, ch));
         let mut cy = y + self.px(12.);

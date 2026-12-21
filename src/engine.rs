@@ -26,6 +26,8 @@ pub enum Cmd { Runes(usize), Items, Spells, Undo }
 
 #[derive(Clone, Debug, Default)]
 pub struct View {
+    /// Where the shown build's items come from (OP.GG unless Lolalytics' clearly win more).
+    pub source: &'static str,
     pub champ_key: u32,
     pub champ: String,
     pub position: String,
@@ -184,9 +186,8 @@ fn phase_fr(p: &str) -> &'static str {
 }
 
 /// The menu's view for a champion select, from public stats only.
-pub fn select_view(d: &Data, cs: &ChampSelect) -> View {
+pub fn select_view(d: &Data, cs: &ChampSelect, tier: &str) -> View {
     let mut v = View { locked: cs.locked, allies: cs.allies.clone(), enemies: cs.enemies.clone(), mates: cs.mates.clone(), ..Default::default() };
-    let tier = builds::BUILD_TIER;
     let mut pos = opgg_position(&cs.position).to_string();
     let mine = d.champ_by_key(cs.my_champ).cloned();
     if let Some(c) = &mine {
@@ -207,6 +208,17 @@ pub fn select_view(d: &Data, cs: &ChampSelect) -> View {
         v.build = builds::fetch(&c.id, if pos.is_empty() { "" } else { &pos }, tier, &d.version);
         if pos.is_empty() { pos = v.build.as_ref().map(|b| b.main_position.to_ascii_lowercase()).unwrap_or_default(); }
         v.lola = builds::lolalytics(&c.id, &pos, tier, &d.version);
+        // The better of the two sources: Lolalytics' items when they clearly win more, on enough games (OP.GG keeps runes and matchups).
+        if let (Some(b), Some(l)) = (v.build.as_mut(), v.lola.as_ref()) {
+            if !l.core.is_empty() && l.games >= 1000 && l.win_rate > b.win_rate + 0.005 {
+                b.core = l.core.clone();
+                if !l.starters.is_empty() { b.starters = l.starters.clone(); }
+                if l.boots.is_some() { b.boots = l.boots; }
+                b.win_rate = l.win_rate;
+                b.games = l.games;
+                v.source = "Lolalytics";
+            }
+        }
         if let Some(b) = &v.build {
             let r = b.reliable();
             v.hard = r.iter().take(3).filter_map(|m| d.champ_by_key(m.key).map(|c| (c.id.clone(), c.name.clone(), m.win_rate))).collect();
@@ -276,7 +288,8 @@ pub fn run(s: Shared, cmds: Receiver<Cmd>, voice: Sender<Say>) {
                 let from_select = lock(&s).view.as_ref().and_then(|v| v.build.clone()).filter(|b| me.as_ref().map(|m| b.champ == m.champ).unwrap_or(false));
                 let tier = lock(&s).tier.clone();
                 let _ = tier;
-                g.build = from_select.or_else(|| me.as_ref().and_then(|m| if snap.mode == "ARAM" { builds::fetch_aram(&m.champ, &data.version) } else { builds::fetch(&m.champ, &m.position, builds::BUILD_TIER, &data.version) }));
+                let bt_game = { let st = lock(&s); builds::build_tier(st.settings.build_rank, &st.tier) };
+                g.build = from_select.or_else(|| me.as_ref().and_then(|m| if snap.mode == "ARAM" { builds::fetch_aram(&m.champ, &data.version) } else { builds::fetch(&m.champ, &m.position, &bt_game, &data.version) }));
                 // Without a champion select seen (Blue started mid-game), the menu still gets this champion's build.
                 if let (Some(m), Some(b)) = (&me, &g.build) {
                     let mut st = lock(&s);
@@ -391,7 +404,8 @@ pub fn run(s: Shared, cmds: Receiver<Cmd>, voice: Sender<Say>) {
                                 let key = format!("{}-{}-{:?}-{}-{}", cs.my_champ, cs.position, cs.enemies, cs.locked, tier);
                                 if key != select_key {
                                     select_key = key;
-                                    let v = select_view(&data, &cs);
+                                    let bt = { let st = lock(&s); builds::build_tier(st.settings.build_rank, &st.tier) };
+                                    let v = select_view(&data, &cs, &bt);
                                     log(&format!("[sélection] champ={} rôle={:?} rang={tier:?} verrouillé={} build={} face={:?} bons_choix={:?} ennemis={:?}", v.champ, v.position, v.locked, v.build.is_some(), v.lane_enemy, v.picks, cs.enemies));
                                     lock(&s).view = Some(v.clone());
                                     wake();

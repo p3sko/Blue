@@ -42,6 +42,22 @@ pub fn opgg_position(p: &str) -> &'static str {
 /// Builds, runes and matchups always come from Emerald and above: the player's choice, for builds that work.
 pub const BUILD_TIER: &str = "emerald_plus";
 
+/// The tier the build stats come from: Emerald+ (0), the player's own (1) or the one above it (2). Unranked players get all ranks.
+pub fn build_tier(choice: u8, my_tier: &str) -> String {
+    const ORDER: [&str; 8] = ["iron", "bronze", "silver", "gold", "platinum", "emerald", "diamond", "master_plus"];
+    let mine = opgg_tier(my_tier);
+    match choice {
+        1 => mine.to_string(),
+        2 => ORDER.iter().position(|t| *t == mine).map(|i| ORDER[(i + 1).min(ORDER.len() - 1)]).unwrap_or("all").to_string(),
+        _ => BUILD_TIER.to_string(),
+    }
+}
+
+/// How the tier reads in the window.
+pub fn tier_label(t: &str) -> &'static str {
+    match t { "emerald_plus" => "Émeraude+", "iron" => "Fer", "bronze" => "Bronze", "silver" => "Argent", "gold" => "Or", "platinum" => "Platine", "emerald" => "Émeraude", "diamond" => "Diamant", "master_plus" => "Master+", _ => "tous rangs" }
+}
+
 /// The rank filter OP.GG accepts, from the LCU's solo queue tier ("GOLD"); unranked players get every rank.
 pub fn opgg_tier(t: &str) -> &'static str {
     match t.to_ascii_uppercase().as_str() {
@@ -214,6 +230,13 @@ impl Build {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn build_tier_follows_the_setting() {
+        assert_eq!(super::build_tier(0, "GOLD"), "emerald_plus");
+        assert_eq!(super::build_tier(1, "GOLD"), "gold");
+        assert_eq!(super::build_tier(2, "GOLD"), "platinum");
+        assert_eq!(super::build_tier(2, ""), "all");
+    }
     #[test]
     fn parses_opgg() {
         let v: Value = serde_json::from_str(include_str!("../tests/opgg_ahri_mid.json")).unwrap();

@@ -138,7 +138,7 @@ impl App {
                 }
                 panel::Want::Lola(id, pos) => {
                     let (v, key) = (ver.clone(), format!("{id}-{}-lola", pos.to_uppercase()));
-                    engine::spawn_load(&self.shared, format!("lola-{key}"), move || builds::lolalytics(&id, &pos, builds::BUILD_TIER, &v), move |st, b| { st.builds.insert(key, b); })
+                    { let bt = { let st = lock(&self.shared); builds::build_tier(st.settings.build_rank, &st.tier) }; engine::spawn_load(&self.shared, format!("lola-{key}"), move || builds::lolalytics(&id, &pos, &bt, &v), move |st, b| { st.builds.insert(key, b); }) }
                 }
                 panel::Want::Scout(rid, champ) => { let key = rid.clone(); engine::spawn_load(&self.shared, format!("scout-{rid}"), move || lcu::Lcu::connect().and_then(|c| library::scout(&c, &rid, champ)), move |st, r| { st.scout.insert(key, r); }) }
                 panel::Want::Arena(key) => { let v = self.version(); engine::spawn_load(&self.shared, format!("arena-{key}"), move || builds::fetch_arena(key, &v), move |st, a| { st.arena.insert(key, a); }) }
@@ -148,11 +148,6 @@ impl App {
                 panel::Want::Game(id) => engine::spawn_load(&self.shared, format!("game-{id}"), move || lcu::Lcu::connect().and_then(|c| library::game_detail(&c, id)), move |st, g| { st.game_details.insert(id, g); }),
             }
         }
-    }
-
-    /// The window sits on another monitor than the main one (where the game runs): it can stay open in game.
-    fn on_second_screen(&self) -> bool {
-        unsafe { MonitorFromWindow(self.win, MONITOR_DEFAULTTONEAREST) != MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) }
     }
 
     fn repaint(&self) { if self.shown { unsafe { let _ = InvalidateRect(self.win, None, false); } } }
@@ -188,7 +183,7 @@ impl App {
                 let startup = {
                     let mut st = lock(&self.shared);
                     let s = &mut st.settings;
-                    let f = [&mut s.voice, &mut s.overlay, &mut s.timers, &mut s.items, &mut s.coaching, &mut s.auto_runes, &mut s.auto_items, &mut s.startup, &mut s.focus, &mut s.auto_spells, &mut s.skills, &mut s.strip];
+                    let f = [&mut s.voice, &mut s.overlay, &mut s.timers, &mut s.items, &mut s.coaching, &mut s.auto_runes, &mut s.auto_items, &mut s.startup, &mut s.focus, &mut s.auto_spells, &mut s.skills, &mut s.strip, &mut s.streamer];
                     let v = f.into_iter().nth(i).unwrap();
                     *v = !*v;
                     s.startup
@@ -223,7 +218,7 @@ impl App {
             Act::Set(which, v) => {
                 let mut st = lock(&self.shared);
                 let s = &mut st.settings;
-                match which { 0 => s.flash_f = v == 1, 1 => s.bubble_side = v, 2 => s.bubble_size = v, 3 => s.bubble_time = v, 4 => s.theme = v, _ => s.text_size = v }
+                match which { 0 => s.flash_f = v == 1, 1 => s.bubble_side = v, 2 => s.bubble_size = v, 3 => s.bubble_time = v, 4 => s.theme = v, 5 => s.text_size = v, 6 => s.open_with = v, _ => s.build_rank = v }
                 drop(st);
                 self.settings_changed();
                 // A new bubble style shows at once, so the player sees what they chose.
@@ -292,12 +287,15 @@ impl App {
         };
         for n in notices { self.notice(n); }
         self.overlay.strip(strip);
-        let phase = if in_game || status.starts_with("Chargement") { "game" } else if status.starts_with("Sélection") { "select" } else { "other" };
+        let phase = if in_game || status.starts_with("Chargement") { "game" } else if status.starts_with("Sélection") { "select" } else if status.starts_with("En attente") { "off" } else { "other" };
         if phase != self.last_phase {
             // The menu comes up by itself for champion select, and gets out of the way when the game loads; Ctrl+Alt+M brings it back.
             if phase == "select" { self.panel.local(Act::Nav(panel::Page::Game)); if !self.shown { self.show(true, true); } }
             // In game the window starts on the live board (Ctrl+Alt+M), hidden until asked for.
-            if phase == "game" { self.panel.local(Act::Nav(panel::Page::Game)); if self.shown && !self.on_second_screen() { self.show(false, false); } }
+            // In game the window stays open behind the game (like Blitz), on the live board.
+            if phase == "game" { self.panel.local(Act::Nav(panel::Page::Game)); }
+            // "Open with League": the window comes up when the client starts.
+            if self.last_phase == "off" && phase != "off" && !self.shown && lock(&self.shared).settings.open_with == 1 { self.show(true, false); }
             // Right after a game, its recap opens by itself (without taking the keyboard).
             if self.last_phase == "game" && phase != "game" && recap { self.panel.local(Act::Nav(panel::Page::Game)); self.show(true, false); }
             self.last_phase = phase;
@@ -480,7 +478,7 @@ fn dump(out: &std::path::Path) {
     let ver = data.version.clone();
     let cs = lcu::ChampSelect { mode: "CLASSIC".into(), my_champ: 222, locked: false, position: "bottom".into(), allies: vec![(412, "utility".into()), (86, "top".into()), (64, "jungle".into())], enemies: vec![51, 16, 266, 8],
         mates: vec![lcu::Mate { puuid: "m1".into(), name: "Allie Supp#EUW".into(), position: "utility".into(), champ: 412, ..Default::default() }, lcu::Mate { puuid: "m2".into(), name: "Allie Top#EUW".into(), position: "top".into(), champ: 86, ..Default::default() }, lcu::Mate { puuid: "m3".into(), name: "Allie Jungle#EUW".into(), position: "jungle".into(), champ: 64, ..Default::default() }] };
-    let view = engine::select_view(&data, &cs);
+    let view = engine::select_view(&data, &cs, builds::BUILD_TIER);
     let live = game::Snapshot::parse(&serde_json::from_str(include_str!("../tests/allgamedata.json")).unwrap()).unwrap();
     let timers = timers::upcoming(&live).iter().filter(|o| o.ours.is_none()).take(3).map(|o| (o.label.clone(), o.at)).collect();
     let mut base = State { data: Some(data.clone()), tier: "GOLD".into(), ..Default::default() };
@@ -681,6 +679,9 @@ fn main() {
         APP.with(|a| *a.borrow_mut() = Some(app));
         if std::env::args().any(|a| a == "--welcome") {
             with_app(|a| { a.panel.tour = Some(0); a.show(true, true) });
+        } else if settings.open_with == 0 {
+            // Always open, like a desktop app: the window is there from the start, without taking the keyboard.
+            with_app(|a| a.show(true, false));
         }
         let worker = shared.clone();
         // A newer version on GitHub: say so once, the download is one click in the settings.

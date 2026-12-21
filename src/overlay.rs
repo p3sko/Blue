@@ -51,7 +51,7 @@ impl Overlay {
             self.title = draw::display(px(12.), false);
         }
         self.side = side;
-        self.show_secs = [5., 8., 12.][time.min(2) as usize];
+        self.show_secs = [5., 7., 12.][time.min(2) as usize];
     }
 
     pub fn push(&mut self, n: Notice) {
