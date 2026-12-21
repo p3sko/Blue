@@ -70,6 +70,16 @@ cargo test --release
 
 Recherches : [API Riot](docs/research-riot.md), [sites et sources de builds](docs/research-sites.md), [fonctions de Blitz](docs/research-blitz.md).
 
+## Politique de signature du code
+
+- Les versions publiées sont construites par GitHub Actions à partir de ce dépôt (`.github/workflows/build.yml`), puis signées.
+- Rôles : auteur, relecteur et approbateur des versions : [p3sko](https://github.com/p3sko).
+- Confidentialité : Blue n'envoie aucune donnée personnelle. Il lit les API locales du client League, télécharge des données publiques (Riot Data Dragon, CommunityDragon, OP.GG, Lolalytics) et vérifie les nouvelles versions sur GitHub.
+
+## Licence
+
+MIT, voir [LICENSE](LICENSE).
+
 ## Mentions légales
 
 Blue n'est pas approuvé par Riot Games et ne reflète pas les opinions de Riot Games ni de quiconque officiellement impliqué dans la production ou la gestion des propriétés de Riot Games. Riot Games et toutes les propriétés associées sont des marques commerciales ou des marques déposées de Riot Games, Inc.

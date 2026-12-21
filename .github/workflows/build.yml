@@ -1,0 +1,29 @@
+# Builds Blue-Setup.exe on GitHub's Windows machines, for every version tag (and by hand).
+# SignPath signs what this workflow produces: see docs/signing.md for the step to add once the project is accepted.
+name: build
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Tests
+        run: cargo test --release
+      - name: Build
+        run: cargo build --release
+      - name: Name the installer
+        run: Copy-Item target/release/blue.exe Blue-Setup.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Blue-Setup
+          path: Blue-Setup.exe
+          if-no-files-found: error
