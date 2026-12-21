@@ -11,6 +11,8 @@ https://github.com/user-attachments/assets/3de93ae8-2d9a-40c0-83bd-f25efb2ccfa6
 
 ---
 
+> **In English:** Blue speaks English when Windows is not in French (Settings > Language to switch). Download [Blue-Setup.exe](https://github.com/p3sko/Blue/releases/latest/download/Blue-Setup.exe), open it, click **Install**, then **Launch Blue**. If Windows says "Windows protected your PC", click **More info**, then **Run anyway**.
+
 ## Installer
 
 1. Clique sur **Télécharger Blue pour Windows** ci-dessus.

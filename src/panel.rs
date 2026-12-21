@@ -37,10 +37,10 @@ pub const TOGGLES: [(&str, &str); 13] = [
     ("Mode streamer", "Cache les pseudos et les rangs des autres joueurs, et ton pseudo, partout dans Blue."),
 ];
 /// Choices with several values: (setting id for Act::Set, label, values).
-const CHOICES: [(u8, &str, &[&str]); 8] = [
+const CHOICES: [(u8, &str, &[&str]); 9] = [
     (0, "Flash sur la touche", &["D", "F"]), (1, "Bulles : côté", &["Droite", "Gauche"]), (2, "Bulles : taille", &["Petites", "Normales", "Grandes"]),
     (3, "Bulles : durée", &["Courtes", "Normales", "Longues"]), (4, "Thème", &["Comme Windows", "Clair", "Sombre"]), (5, "Taille du texte", &["Normale", "Grande"]),
-    (6, "Ouvrir Blue", &["Au démarrage de Windows", "Quand League s'ouvre"]), (7, "Stats des builds", &["Émeraude+", "Mon rang", "Rang au-dessus"]),
+    (6, "Ouvrir Blue", &["Au démarrage de Windows", "Quand League s'ouvre"]), (7, "Stats des builds", &["Émeraude+", "Mon rang", "Rang au-dessus"]), (8, "Langue", &["Français", "English"]),
 ];
 /// The three screens shown once, right after install.
 const TOUR: [(&str, &str); 3] = [
@@ -160,6 +160,13 @@ pub fn toggle_value(st: &State, i: usize) -> bool {
 }
 
 pub fn tier_fr(t: &str) -> &'static str {
+    // Rank names are glued to their division ("Platine III"): named in the right language here rather than through the table.
+    if crate::i18n::english() {
+        return match t.to_ascii_uppercase().as_str() {
+            "IRON" => "Iron", "BRONZE" => "Bronze", "SILVER" => "Silver", "GOLD" => "Gold", "PLATINUM" => "Platinum", "EMERALD" => "Emerald",
+            "DIAMOND" => "Diamond", "MASTER" => "Master", "GRANDMASTER" => "Grandmaster", "CHALLENGER" => "Challenger", _ => "Unranked",
+        };
+    }
     match t.to_ascii_uppercase().as_str() {
         "IRON" => "Fer", "BRONZE" => "Bronze", "SILVER" => "Argent", "GOLD" => "Or", "PLATINUM" => "Platine", "EMERALD" => "Émeraude",
         "DIAMOND" => "Diamant", "MASTER" => "Maître", "GRANDMASTER" => "Grand Maître", "CHALLENGER" => "Challenger", _ => "Non classé",
@@ -1560,7 +1567,7 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
             let (bx, by) = (sx + self.px(14.) + i as i32 * self.px(24.), y + self.px(104.));
             let c = if g.win { th().blue } else { th().red };
             cc.rrect(bx as f32, by as f32, 20. * s, 20. * s, 4. * s, c, 1.);
-            cc.text(if g.win { "V" } else { "D" }, f.tiny, ink_on(c), rect(bx, by, self.px(20.), self.px(20.)), C);
+            cc.text(match (g.win, crate::i18n::english()) { (true, false) => "V", (false, false) => "D", (true, true) => "W", (false, true) => "L" }, f.tiny, ink_on(c), rect(bx, by, self.px(20.), self.px(20.)), C);
         }
         let hx = 2 * (third + self.px(12.));
         self.card_bg(cc, rect(hx, y, third, ch));
@@ -2012,7 +2019,7 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
         y += self.px(24.);
         // Choices: Flash key, bubbles, theme.
         let set = &st.settings;
-        let current = [set.flash_f as u8, set.bubble_side, set.bubble_size, set.bubble_time, set.theme, set.text_size, set.open_with, set.build_rank];
+        let current = [set.flash_f as u8, set.bubble_side, set.bubble_size, set.bubble_time, set.theme, set.text_size, set.open_with, set.build_rank, set.lang];
         let ch = self.px(16.) + CHOICES.len() as i32 * self.px(46.);
         self.card_bg(cc, rect(0, y, cc.w, ch));
         let mut cy = y + self.px(12.);

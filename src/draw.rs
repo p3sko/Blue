@@ -177,6 +177,7 @@ impl Canvas {
     pub fn text(&mut self, s: &str, font: HFONT, rgb: u32, mut r: RECT, flags: DRAW_TEXT_FORMAT) {
         // DrawTextW with an empty buffer and an ellipsis flag crashes: nothing to draw anyway.
         if s.is_empty() { return; }
+        let s = crate::i18n::tr(s);
         let mut w: Vec<u16> = s.encode_utf16().collect();
         unsafe {
             SelectObject(self.dc, font);
@@ -258,6 +259,8 @@ pub fn icon_font(px: i32) -> HFONT {
 
 /// Width of one line of text.
 pub fn text_width(dc: HDC, s: &str, font: HFONT) -> i32 {
+    // Measured in the language it is drawn in.
+    let s = &*crate::i18n::tr(s);
     let t: Vec<u16> = s.encode_utf16().collect();
     let mut sz = SIZE::default();
     unsafe { SelectObject(dc, font); let _ = GetTextExtentPoint32W(dc, &t, &mut sz); }
@@ -266,6 +269,8 @@ pub fn text_width(dc: HDC, s: &str, font: HFONT) -> i32 {
 
 /// Height the text needs at width `w`.
 pub fn measure(dc: HDC, s: &str, font: HFONT, w: i32) -> i32 {
+    // Measured in the language it is drawn in.
+    let s = &*crate::i18n::tr(s);
     let mut t: Vec<u16> = s.encode_utf16().collect();
     let mut r = RECT { left: 0, top: 0, right: w, bottom: 0 };
     unsafe { SelectObject(dc, font); DrawTextW(dc, &mut t, &mut r, DT_WORDBREAK | DT_CALCRECT | DT_NOPREFIX); }

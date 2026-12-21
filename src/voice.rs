@@ -15,7 +15,8 @@ pub fn spawn() -> Sender<Say> {
         // An English Windows would read French with an English voice: take a French one (LCID 40C) when installed.
         if let Ok(cat) = CoCreateInstance::<_, ISpObjectTokenCategory>(&SpObjectTokenCategory, None, CLSCTX_ALL) {
             if cat.SetId(SPCAT_VOICES, false).is_ok() {
-                if let Ok(list) = cat.EnumTokens(windows::core::w!("Language=40C"), None) {
+                let want = if crate::i18n::english() { windows::core::w!("Language=409") } else { windows::core::w!("Language=40C") };
+                if let Ok(list) = cat.EnumTokens(want, None) {
                     let mut tok: Option<ISpObjectToken> = None;
                     let _ = list.Next(1, &mut tok, None);
                     if let Some(t) = &tok { let _ = voice.SetVoice(t); }
@@ -25,7 +26,7 @@ pub fn spawn() -> Sender<Say> {
         for msg in rx {
             match msg {
                 // Queued, not cut: two warnings close together are both heard.
-                Say::Line(t) => { let _ = voice.Speak(&HSTRING::from(t), SPF_ASYNC.0 as u32, None); }
+                Say::Line(t) => { let _ = voice.Speak(&HSTRING::from(&*crate::i18n::tr(&t)), SPF_ASYNC.0 as u32, None); }
                 Say::Volume(v) => { let _ = voice.SetVolume(v.min(100)); }
                 Say::Stop => { let _ = voice.Speak(&HSTRING::new(), (SPF_ASYNC.0 | SPF_PURGEBEFORESPEAK.0) as u32, None); }
             }

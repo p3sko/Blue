@@ -32,9 +32,10 @@ impl Data {
     pub fn load() -> Option<Data> {
         let versions = cached_json("versions.json", "https://ddragon.leagueoflegends.com/api/versions.json", DAY)?;
         let version = versions[0].as_str()?.to_string();
-        let base = format!("https://ddragon.leagueoflegends.com/cdn/{version}/data/fr_FR");
-        let ch = cached_json(&format!("champion-{version}.json"), &format!("{base}/champion.json"), DAY * 30)?;
-        let it = cached_json(&format!("item-{version}.json"), &format!("{base}/item.json"), DAY * 30)?;
+        let loc = crate::i18n::ddragon_locale();
+        let base = format!("https://ddragon.leagueoflegends.com/cdn/{version}/data/{loc}");
+        let ch = cached_json(&format!("champion-{loc}-{version}.json"), &format!("{base}/champion.json"), DAY * 30)?;
+        let it = cached_json(&format!("item-{loc}-{version}.json"), &format!("{base}/item.json"), DAY * 30)?;
         let mut d = Data { version, ..Default::default() };
         for (id, c) in ch["data"].as_object()? {
             let key: u32 = c["key"].as_str().and_then(|k| k.parse().ok()).unwrap_or(0);
@@ -52,7 +53,7 @@ impl Data {
             d.items.insert(id, Item { name: i["name"].as_str().unwrap_or("?").to_string(), gold: i["gold"]["total"].as_u64().unwrap_or(0) as u32, tags, desc: crate::library::strip_html(i["description"].as_str().unwrap_or("")), from: list("from"), into: list("into"), shop });
         }
         // Names only: a missing file leaves ids shown as numbers, never blocks the rest.
-        if let Some(rr) = cached_json(&format!("runes-{}.json", d.version), &format!("{base}/runesReforged.json"), DAY * 30) {
+        if let Some(rr) = cached_json(&format!("runes-{loc}-{}.json", d.version), &format!("{base}/runesReforged.json"), DAY * 30) {
             for tree in rr.as_array().into_iter().flatten() {
                 let mut put = |r: &serde_json::Value| {
                     if let (Some(id), Some(n)) = (r["id"].as_u64(), r["name"].as_str()) { d.runes.insert(id as u32, n.to_string()); }
@@ -63,7 +64,7 @@ impl Data {
                 for slot in tree["slots"].as_array().into_iter().flatten() { for r in slot["runes"].as_array().into_iter().flatten() { put(r); } }
             }
         }
-        if let Some(sp) = cached_json(&format!("summoner-{}.json", d.version), &format!("{base}/summoner.json"), DAY * 30) {
+        if let Some(sp) = cached_json(&format!("summoner-{loc}-{}.json", d.version), &format!("{base}/summoner.json"), DAY * 30) {
             for s in sp["data"].as_object().into_iter().flatten().map(|(_, s)| s) {
                 if let (Some(k), Some(n)) = (s["key"].as_str().and_then(|k| k.parse().ok()), s["name"].as_str()) {
                     d.spells.insert(k, n.to_string());

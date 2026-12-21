@@ -8,6 +8,8 @@ mod draw;
 mod engine;
 mod game;
 mod img;
+mod i18n;
+mod i18n_table;
 mod insights;
 mod install;
 mod lcu;
@@ -196,6 +198,11 @@ impl App {
         let _ = self.voice.send(Say::Volume(s.volume));
         self.overlay.style(s.bubble_side, s.bubble_size, s.bubble_time);
         panel::set_theme(s.theme);
+        if (s.lang == 1) != i18n::english() {
+            i18n::set(s.lang);
+            // Champion and item names come with the game data, loaded once: they follow at the next start.
+            self.notice(Notice { text: "Relance Blue pour avoir aussi les noms des champions et des objets dans cette langue.".into(), kind: Kind::Info, icons: Vec::new() });
+        }
         let scale = text_scale(&s);
         if (scale - self.panel.scale).abs() > 0.001 {
             self.panel.rescale(scale);
@@ -265,7 +272,7 @@ impl App {
             Act::Set(which, v) => {
                 let mut st = lock(&self.shared);
                 let s = &mut st.settings;
-                match which { 0 => s.flash_f = v == 1, 1 => s.bubble_side = v, 2 => s.bubble_size = v, 3 => s.bubble_time = v, 4 => s.theme = v, 5 => s.text_size = v, 6 => s.open_with = v, _ => s.build_rank = v }
+                match which { 0 => s.flash_f = v == 1, 1 => s.bubble_side = v, 2 => s.bubble_size = v, 3 => s.bubble_time = v, 4 => s.theme = v, 5 => s.text_size = v, 6 => s.open_with = v, 7 => s.build_rank = v, _ => s.lang = v }
                 drop(st);
                 self.settings_changed();
                 // A new bubble style shows at once, so the player sees what they chose.
@@ -747,6 +754,8 @@ fn text_scale(s: &settings::Settings) -> f32 { (unsafe { GetDpiForSystem() }) as
 fn main() {
     net::migrate();
     let args: Vec<String> = std::env::args().collect();
+    // The language first: the installer and the window are drawn in it.
+    i18n::set(std::env::var("BLUE_DUMP_LANG").ok().and_then(|v| v.parse().ok()).unwrap_or(settings::Settings::load().lang));
     if let Some(i) = args.iter().position(|a| a == "--dump") { return dump(std::path::Path::new(args.get(i + 1).map(String::as_str).unwrap_or("dump"))); }
     std::panic::set_hook(Box::new(|p| { let _ = std::fs::write(net::dir().join("error.log"), format!("{p}\n")); }));
     unsafe { let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); }

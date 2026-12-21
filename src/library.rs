@@ -65,7 +65,7 @@ pub fn strip_html(s: &str) -> String {
 }
 
 pub fn champ_detail(version: &str, id: &str) -> Option<ChampDetail> {
-    let v = cached_json(&format!("champ-{id}-{version}.json"), &format!("https://ddragon.leagueoflegends.com/cdn/{version}/data/fr_FR/champion/{id}.json"), DAY * 30)?;
+    let v = cached_json(&format!("champ-{id}-{}-{version}.json", crate::i18n::ddragon_locale()), &format!("https://ddragon.leagueoflegends.com/cdn/{version}/data/{}/champion/{id}.json", crate::i18n::ddragon_locale()), DAY * 30)?;
     let c = &v["data"][id];
     let p = &c["passive"];
     let mut abilities = vec![Ability { key: "P", name: p["name"].as_str()?.into(), desc: strip_html(p["description"].as_str().unwrap_or("")), cooldown: String::new(), image: p["image"]["full"].as_str().unwrap_or("").trim_end_matches(".png").into() }];
@@ -165,9 +165,9 @@ pub fn patch_notes(version: &str) -> Option<((u32, u32), Vec<PatchEntry>)> {
     let (major, minor) = patch_name(version)?;
     for m in [minor, minor.saturating_sub(1)] {
         let name = format!("{major}-{m}");
-        let path = crate::net::dir().join("cache").join(format!("patch-{name}.html"));
+        let path = crate::net::dir().join("cache").join(format!("patch-{}-{name}.html", crate::i18n::web_locale()));
         let html = std::fs::read_to_string(&path).ok().or_else(|| {
-            let r = crate::net::web().get(&format!("https://www.leagueoflegends.com/fr-fr/news/game-updates/league-of-legends-patch-{name}-notes")).call().ok()?;
+            let r = crate::net::web().get(&format!("https://www.leagueoflegends.com/{}/news/game-updates/league-of-legends-patch-{name}-notes", crate::i18n::web_locale())).call().ok()?;
             let body = r.into_string().ok()?;
             let _ = std::fs::write(&path, &body);
             Some(body)
