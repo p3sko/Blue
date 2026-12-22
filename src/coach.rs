@@ -196,7 +196,8 @@ impl Coach {
         // Control ward: right after shopping, without one, at most every 6 minutes.
         let shopped = !self.last_items.is_empty() && me.items.iter().any(|i| !self.last_items.contains(i));
         self.last_items = me.items.clone();
-        if shopped && min >= 6. && !me.items.contains(&2055) {
+        // A support's control wards live in the quest slot, which the game's data leaves out: always missing there.
+        if shopped && min >= 6. && me.position != "UTILITY" && !me.items.contains(&2055) {
             self.once(&mut out, &format!("ward{}", (min / 6.) as u32), "Aucune balise de contrôle sur toi (75 po).".into(), icons(d, &[], &[2055]));
         }
         // Vision for supports.

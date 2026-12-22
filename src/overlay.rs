@@ -7,6 +7,7 @@ use windows::core::w;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const SHOW_SECS: f32 = 8.;
@@ -18,6 +19,38 @@ const SNOW: u32 = 0xF1F4F7;
 const SOFT: u32 = 0xA9B4BF;
 /// How much of the game shows through a plate: enough to feel light, never so much that the text gets lost.
 const PLATE_A: f32 = 0.80;
+
+/// The game's own window, never the client's: by its program, or by its class if Windows refuses to name the program.
+/// Looked up at most once a second.
+pub fn game_window() -> Option<HWND> {
+    static LAST: std::sync::Mutex<Option<(Instant, isize)>> = std::sync::Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if last.is_none_or(|(at, _)| at.elapsed().as_secs_f32() >= 1.) {
+        let mut found = 0isize;
+        unsafe { let _ = EnumWindows(Some(is_game), LPARAM(&mut found as *mut isize as isize)); }
+        *last = Some((Instant::now(), found));
+    }
+    last.map(|x| x.1).filter(|&h| h != 0).map(|h| HWND(h as _))
+}
+
+unsafe extern "system" fn is_game(h: HWND, out: LPARAM) -> BOOL {
+    let mut r = RECT::default();
+    // Small and hidden windows of the same program are not where the game is drawn. A minimized game keeps its screen.
+    if !IsWindowVisible(h).as_bool() || (!IsIconic(h).as_bool() && (GetWindowRect(h, &mut r).is_err() || r.right - r.left < 400)) { return TRUE; }
+    let (mut pid, mut buf, mut len) = (0, [0u16; 512], 512);
+    GetWindowThreadProcessId(h, Some(&mut pid));
+    let named = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).is_ok_and(|p| {
+        let ok = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, windows::core::PWSTR(buf.as_mut_ptr()), &mut len).is_ok();
+        let _ = CloseHandle(p);
+        ok
+    });
+    let game = if named { String::from_utf16_lossy(&buf[..len as usize]).ends_with("\\League of Legends.exe") } else {
+        let n = GetClassNameW(h, &mut buf);
+        String::from_utf16_lossy(&buf[..n.max(0) as usize]) == "RiotWindowClass"
+    };
+    if game { *(out.0 as *mut isize) = h.0 as isize; }
+    BOOL(!game as i32)
+}
 
 struct Card { text: String, kind: Kind, icons: Vec<Icon>, born: Instant }
 
@@ -224,7 +257,7 @@ impl Overlay {
         self.board_at = Instant::now();
         let cv = self.render_board(rows, imgs, version);
         unsafe {
-            let mon = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY);
+            let mon = MonitorFromWindow(game_window().unwrap_or_else(|| GetForegroundWindow()), MONITOR_DEFAULTTOPRIMARY);
             let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
             let _ = GetMonitorInfoW(mon, &mut mi);
             let r = mi.rcMonitor;
@@ -285,7 +318,7 @@ impl Overlay {
         };
         let s = self.scale;
         unsafe {
-            let mon = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY);
+            let mon = MonitorFromWindow(game_window().unwrap_or_else(|| GetForegroundWindow()), MONITOR_DEFAULTTOPRIMARY);
             let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
             let _ = GetMonitorInfoW(mon, &mut mi);
             let r = mi.rcMonitor;
@@ -299,5 +332,22 @@ impl Overlay {
             let _ = SetWindowPos(self.win, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// The League client, open or not on this PC, is never taken for the game.
+    #[test]
+    fn the_client_is_not_the_game() {
+        let at = Instant::now();
+        let game = game_window();
+        println!("found {game:?} in {:?}", at.elapsed());
+        if let Some(h) = game {
+            let mut class = [0u16; 32];
+            let n = unsafe { GetClassNameW(h, &mut class) };
+            assert_ne!(String::from_utf16_lossy(&class[..n.max(0) as usize]), "RCLIENT");
+        }
     }
 }

@@ -189,15 +189,11 @@ impl App {
     /// Tab held while the game has the focus: the board with the 10 players' ranks; released: hidden.
     fn board_tick(&mut self) {
         let held = unsafe { GetAsyncKeyState(0x09) } as u16 & 0x8000 != 0;
-        let over_game = unsafe {
-            let mut class = [0u16; 32];
-            let n = GetClassNameW(GetForegroundWindow(), &mut class);
-            String::from_utf16_lossy(&class[..n.max(0) as usize]) == "RiotWindowClass"
-        };
+        let over_game = held && overlay::game_window() == Some(unsafe { GetForegroundWindow() });
         let rows = {
             let st = lock(&self.shared);
             let set = &st.settings;
-            if !(held && over_game) || !set.overlay || set.muted || set.streamer { None } else {
+            if !over_game || !set.overlay || set.muted || set.streamer { None } else {
                 st.live.as_ref().map(|live| {
                     let mine = live.my_team();
                     live.players.iter().map(|p| {
@@ -219,12 +215,11 @@ impl App {
 
     /// The skill order and combos stay on the game's screen the whole game; they step aside while another program is in front of it.
     fn spells_tick(&mut self) {
-        let game = unsafe {
-            let game = FindWindowW(w!("RiotWindowClass"), None).unwrap_or_default();
+        let game = overlay::game_window().filter(|&game| unsafe {
             let front = GetForegroundWindow();
             let same = MonitorFromWindow(game, MONITOR_DEFAULTTOPRIMARY) == MonitorFromWindow(front, MONITOR_DEFAULTTOPRIMARY);
-            (!game.is_invalid() && !IsIconic(game).as_bool() && (front == game || !same)).then_some(game)
-        };
+            !IsIconic(game).as_bool() && (front == game || !same)
+        });
         let data = game.and_then(|game| {
             let st = lock(&self.shared);
             let set = &st.settings;
@@ -694,7 +689,7 @@ fn dump(out: &std::path::Path) {
     // A made-up history, as the client would give it, to show the profile page.
     let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
     let games: Vec<library::GameRow> = [(222, true, 9, 2, 7), (51, false, 3, 6, 4), (222, true, 12, 4, 5), (81, true, 6, 3, 11), (222, false, 4, 7, 3), (51, true, 7, 3, 8), (222, true, 11, 5, 9), (103, false, 2, 6, 5), (222, true, 8, 1, 12), (81, false, 5, 5, 6), (51, true, 10, 4, 7), (222, false, 6, 8, 4)].iter().enumerate()
-        .map(|(i, &(c, w, k, d, a))| library::GameRow { remake: false, taken: 17_000 + 900 * i as u32, objectives: 6_000, wards: 9, pinks: 2, first_blood: i % 4 == 0, multi: 1 + i as u32 % 4, multis: [1, u32::from(i % 4 > 1), u32::from(i % 4 > 2), 0], runes: [8008, 8300], id: i as u64 + 1, vision: 18 + 3 * i as u32, dmg: 18_000 + 2_500 * i as u32, gold: 11_000 + 600 * i as u32, champ: c, win: w, k, d, a, cs: 180 + 10 * i as u32, items: vec![3031, 3006, 3094, 3036, 0, 1055, 3340], spells: [4, 7], duration: 1650 + 60 * i as u32, created_ms: now_ms - i as u64 * 40 * 3_600_000, queue: 420, level: 15, lane: if i == 2 { "Mid" } else { "ADC" } }).collect();
+        .map(|(i, &(c, w, k, d, a))| library::GameRow { remake: false, taken: 17_000 + 900 * i as u32, objectives: 6_000, wards: 9, pinks: 2, first_blood: i % 4 == 0, multi: 1 + i as u32 % 4, multis: [1, u32::from(i % 4 > 1), u32::from(i % 4 > 2), 0], runes: [8008, 8300], id: i as u64 + 1, vision: 12 + 2 * i as u32, dmg: 18_000 + 2_500 * i as u32, gold: 11_000 + 600 * i as u32, champ: c, win: w, k, d, a, cs: 180 + 10 * i as u32, items: vec![3031, 3006, 3094, 3036, 0, 1055, 3340], spells: [4, 7], duration: 1650 + 60 * i as u32, created_ms: now_ms - i as u64 * 40 * 3_600_000, queue: 420, level: 15, lane: if i == 2 { "Mid" } else { "ADC" } }).collect();
     base.profile = Some(library::Profile { name: "Blue Tester#EUW".into(), level: 312, icon: 29, ranks: vec![library::RankLine { best: Some(("PLATINUM".into(), "IV".into())), queue: "Solo/Duo".into(), tier: "GOLD".into(), division: "II".into(), lp: 45, wins: 52, losses: 48 }, library::RankLine { queue: "Flex".into(), ..Default::default() }], games, mastery: vec![222, 147, 16] });
     base.patch = library::patch_notes(&ver);
     if let Some(a) = library::tier_list_aram() { base.tiers.insert("aram".into(), a); }
@@ -749,6 +744,18 @@ fn dump(out: &std::path::Path) {
         (&idle, vec![panel::Act::Nav(Page::Tiers), panel::Act::Sidebar], "19-sidebar-open"),
         (&idle, vec![panel::Act::Nav(Page::Tiers), panel::Act::Role(6)], "21-tiers-aram"), (&idle, vec![panel::Act::Nav(Page::Profile), panel::Act::Game(1)], "22-game-detail"), (&idle, vec![panel::Act::Nav(Page::Profile)], "24-tour"), (&idle, vec![panel::Act::Nav(Page::Game)], "26-home"), (&idle, vec![panel::Act::Nav(Page::Game)], "26b-home-scrolled"),
     ];
+    // The shop as the game goes: the purchases of the plan, then one outside it that the plan has to follow.
+    let baskets: [(Vec<u32>, u32); 4] = [(vec![1055], 1300), (vec![1055, 6670, 1001], 900), (vec![1055, 6672, 3006], 1300), (vec![1055, 6672, 3006, 3031], 1100)];
+    let shops: Vec<State> = baskets.iter().filter_map(|(items, gold)| {
+        let mut live = ingame.live.clone()?;
+        let key = live.my()?.champ.clone();
+        live.players.iter_mut().filter(|p| p.champ == key).for_each(|p| p.items = items.clone());
+        let plan = shop::plan(&data, &live, base.builds.get(&format!("Jinx-ADC-{bt}"))?);
+        let a = shop::advise(&data, &plan, items, *gold)?;
+        Some(State { status: "En partie · 18:20".into(), game_time: Some(live.time), live: Some(live), shop: Some((plan, a)), ..clone_state(&base) })
+    }).collect();
+    let names: Vec<String> = (0..shops.len()).map(|i| format!("2s{i}-shop-scrolled")).collect();
+    let shots = shots.into_iter().chain(shops.iter().zip(&names).map(|(s, n)| (s, vec![panel::Act::Nav(Page::Game)], n.as_str())));
     let mut timings = String::new();
     for (st, acts, name) in shots {
         // BLUE_DUMP_SCALE and BLUE_DUMP_THEME (1 light, 2 dark) render bigger, one-theme shots, for videos and the README.
@@ -801,16 +808,7 @@ fn dump(out: &std::path::Path) {
         o.push(Notice { text: t.into(), kind: k, icons });
     }
     if let Some(mut cv) = o.render(std::time::Instant::now() + std::time::Duration::from_secs(1), &mut imgs, &ver) {
-        // Shown over a mid-gray, as a game frame would be behind it.
-        let mut bg = draw::Canvas::new(cv.w + 40, cv.h + 40);
-        bg.clear(0x3A4A3A, 255);
-        let src = cv.px().to_vec();
-        for y in 0..cv.h { for x in 0..cv.w {
-            let p = src[(y * cv.w + x) as usize];
-            let a = (p >> 24) as f32 / 255.;
-            if a > 0. { let un = |s: u32| (((p >> s & 255) as f32 / a).min(255.)) as u32; bg.blend(x + 20, y + 20, un(16) << 16 | un(8) << 8 | un(0), a); }
-        } }
-        let _ = bg.save_bmp(&out.join("9-notices.bmp"));
+        on_game(&mut cv, 0x3A4A3A, out, "9-notices");
     }
     // The panel that stays on screen: real pictures and order.
     if let Some(det) = library::champ_detail(&ver, "Jinx") {
@@ -819,15 +817,11 @@ fn dump(out: &std::path::Path) {
         let order: Vec<String> = "QWEQQRQWQWRWWEE".chars().map(String::from).collect();
         for (name, champ, now) in [("27-spells", "Jinx", None), ("27b-spells", "Riven", Some("R"))] {
             let mut cv = o.render_spells(&overlay::Spells { level: 6, now, levels: combos::levels(&order), icons: images.clone(), combos: combos::of(champ) }, &mut imgs, &ver);
-            let mut bg = draw::Canvas::new(cv.w + 40, cv.h + 40);
-            bg.clear(0x5A6A4A, 255);
-            let src = cv.px().to_vec();
-            for y in 0..cv.h { for x in 0..cv.w {
-                let p = src[(y * cv.w + x) as usize];
-                let a = (p >> 24) as f32 / 255.;
-                if a > 0. { let un = |s: u32| (((p >> s & 255) as f32 / a).min(255.)) as u32; bg.blend(x + 20, y + 20, un(16) << 16 | un(8) << 8 | un(0), a); }
-            } }
-            let _ = bg.save_bmp(&out.join(format!("{name}.bmp")));
+            on_game(&mut cv, 0x5A6A4A, out, name);
+        }
+        for level in 1..=18 {
+            let mut cv = o.render_spells(&overlay::Spells { level, now: None, levels: combos::levels(&order), icons: images.clone(), combos: combos::of("Jinx") }, &mut imgs, &ver);
+            let _ = cv.save_bmp(&out.join(format!("27-level-{level:02}-alpha.bmp")));
         }
     }
     // The Tab board, with the fake game's champions and made-up ranks.
@@ -835,15 +829,21 @@ fn dump(out: &std::path::Path) {
     for c in champs { img::Icon::Champ(c.into()).fetch(&ver); }
     let board_rows: Vec<overlay::BoardRow> = champs.iter().enumerate().map(|(i, c)| overlay::BoardRow { champ: c.to_string(), ally: i < 5, rank: if i % 3 == 2 { "Non classé".into() } else { format!("{} II · 45 LP", if i % 2 == 0 { "Or" } else { "Platine" }) }, color: if i % 3 == 2 { 0x9AA2AC } else if i % 2 == 0 { panel::tier_raw("GOLD") } else { panel::tier_raw("PLATINUM") }, habit: library::habit([150_000, 42_000, 8_000, 0][i % 4], None).into(), all: (i != 7).then_some((50, 20 + i as u32)), on: Some(((i % 4) as u32 * 6, (i % 4) as u32 * 3 + 1)).filter(|x| x.0 > 0) }).collect();
     let mut board = o.render_board(&board_rows, &mut imgs, &ver);
-    let mut bgb = draw::Canvas::new(board.w + 40, board.h + 40);
-    bgb.clear(0x3A4A3A, 255);
-    let src = board.px().to_vec();
-    for y in 0..board.h { for x in 0..board.w {
-        let p = src[(y * board.w + x) as usize];
+    on_game(&mut board, 0x3A4A3A, out, "25-board");
+}
+
+/// Saves an overlay twice: over a flat color, as a game frame would be behind it, and as raw transparent pixels for videos.
+fn on_game(cv: &mut draw::Canvas, under: u32, out: &std::path::Path, name: &str) {
+    let _ = cv.save_bmp(&out.join(format!("{name}-alpha.bmp")));
+    let mut bg = draw::Canvas::new(cv.w + 40, cv.h + 40);
+    bg.clear(under, 255);
+    let src = cv.px().to_vec();
+    for y in 0..cv.h { for x in 0..cv.w {
+        let p = src[(y * cv.w + x) as usize];
         let a = (p >> 24) as f32 / 255.;
-        if a > 0. { let un = |s: u32| (((p >> s & 255) as f32 / a).min(255.)) as u32; bgb.blend(x + 20, y + 20, un(16) << 16 | un(8) << 8 | un(0), a); }
+        if a > 0. { let un = |s: u32| (((p >> s & 255) as f32 / a).min(255.)) as u32; bg.blend(x + 20, y + 20, un(16) << 16 | un(8) << 8 | un(0), a); }
     } }
-    let _ = bgb.save_bmp(&out.join("25-board.bmp"));
+    let _ = bg.save_bmp(&out.join(format!("{name}.bmp")));
 }
 
 /// The parts of a state the dump pages share (State itself is not Clone: it holds the live notice queue).

@@ -253,6 +253,9 @@ struct Game {
     was_dead: bool, finish_said: std::collections::HashSet<u32>, can_finish_since: Option<f32>, last_level: u32, next_sample: f32,
     /// Components already announced as affordable, and since when the current one is.
     part_said: std::collections::HashSet<u32>, can_part_since: Option<f32>,
+    boots: crate::shop::Boots,
+    /// Times the player left the shop without an item they could afford: after two, it is unwanted, or owned where the game's data does not show it.
+    left: std::collections::HashMap<u32, u8>,
 }
 
 pub fn run(s: Shared, cmds: Receiver<Cmd>, voice: Sender<Say>) {
@@ -285,10 +288,11 @@ pub fn run(s: Shared, cmds: Receiver<Cmd>, voice: Sender<Say>) {
     let mut refresh_at: Option<Instant> = None;
     loop {
         let mut pause = Duration::from_secs(2);
-        if let Some(snap) = live().as_ref().and_then(Snapshot::parse) {
+        if let Some(mut snap) = live().as_ref().and_then(Snapshot::parse) {
             pause = Duration::from_secs(1);
             if game.is_none() { let mut st = lock(&s); st.recent.clear(); st.series.clear(); st.skill_order.clear(); st.shop = None; }
-            let g = game.get_or_insert_with(|| Game { announcer: Announcer::default(), coach: Coach::default(), build: None, build_retry: 0., seen: 0, logged_me: false, fetched: Default::default(), was_dead: false, finish_said: Default::default(), can_finish_since: None, last_level: 0, next_sample: 0. , part_said: Default::default(), can_part_since: None});
+            let g = game.get_or_insert_with(|| Game { announcer: Announcer::default(), coach: Coach::default(), build: None, build_retry: 0., seen: 0, logged_me: false, fetched: Default::default(), was_dead: false, finish_said: Default::default(), can_finish_since: None, last_level: 0, next_sample: 0. , part_said: Default::default(), can_part_since: None, boots: Default::default(), left: Default::default() });
+            g.boots.restore(&data, &mut snap, g.build.as_ref().and_then(|b| b.boots));
             let me = snap.my().cloned();
             if g.build.is_none() && snap.time >= g.build_retry {
                 g.build_retry = snap.time + 30.;
@@ -337,7 +341,8 @@ pub fn run(s: Shared, cmds: Receiver<Cmd>, voice: Sender<Say>) {
             }
             // The shop assistant: the plan, what to buy now; announced on death (shop open) and when the next item becomes affordable.
             if let (Some(b), Some(me)) = (g.build.as_ref(), snap.my().cloned()) {
-                let plan = crate::shop::plan(&data, &snap, b);
+                let mut plan = crate::shop::plan(&data, &snap, b);
+                plan.retain(|x| g.left.get(&x.item).is_none_or(|&n| n < 2));
                 let advice = crate::shop::advise(&data, &plan, &me.items, snap.gold as u32);
                 if set.items && !set.focus {
                     if let Some(a) = &advice {
@@ -355,6 +360,7 @@ pub fn run(s: Shared, cmds: Receiver<Cmd>, voice: Sender<Say>) {
                         } else { g.can_part_since = None; }
                     }
                 }
+                if let Some(a) = advice.as_ref().filter(|a| a.finish && g.was_dead && !me.dead) { *g.left.entry(a.target).or_default() += 1; }
                 g.was_dead = me.dead;
                 // Skill order: one reminder per level, when a point is waiting.
                 if set.skills && !set.focus && snap.level > g.last_level {
