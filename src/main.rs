@@ -87,6 +87,26 @@ impl App {
     }
 
     /// `activate`: the player asked for the window (tray, shortcut), so it may take the keyboard, except over a game.
+    /// Where Windows does not blur behind the window, the glass is made of the blurred wallpaper, for the window's place on its screen.
+    fn wall(&mut self) {
+        let wall = if panel::GLASS.load(std::sync::atomic::Ordering::Relaxed) { None } else {
+            let (mut r, mut mi) = (RECT::default(), MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() });
+            unsafe { let _ = GetWindowRect(self.win, &mut r); let _ = GetMonitorInfoW(MonitorFromWindow(self.win, MONITOR_DEFAULTTONEAREST), &mut mi); }
+            let (m, w, h) = (mi.rcMonitor, (mi.rcMonitor.right - mi.rcMonitor.left).max(1) as f32, (mi.rcMonitor.bottom - mi.rcMonitor.top).max(1) as f32);
+            // A picture with no light or color in it would leave the glass flat.
+            let alive = |px: &Vec<[f32; 3]>| { let (lo, hi) = px.iter().flatten().fold((255f32, 0f32), |(l, h), &v| (l.min(v), h.max(v))); hi - lo > 40. };
+            Some(match self.imgs.wallpaper().filter(alive) {
+                Some(px) => panel::Wall { px, part: [(r.left - m.left) as f32 / w, (r.top - m.top) as f32 / h, (r.right - r.left) as f32 / w, (r.bottom - r.top) as f32 / h] },
+                None => panel::Wall { px: panel::Wall::lights(), part: [0., 0., 1., 1.] },
+            })
+        };
+        self.panel.set_wall(wall);
+        self.repaint();
+    }
+
+    /// On screen: neither hidden nor minimized.
+    fn open(&self) -> bool { self.shown && unsafe { !IsIconic(self.win).as_bool() } }
+
     fn show(&mut self, on: bool, activate: bool) {
         self.shown = on;
         unsafe {
@@ -104,8 +124,11 @@ impl App {
                 }
                 // Over the game it stays on top without taking the keyboard; elsewhere it is an ordinary window.
                 let in_game = self.last_phase == "game";
+                // Windows may refuse the keyboard focus to a background program: a pass through "topmost" still raises the window.
+                if !in_game { let _ = SetWindowPos(self.win, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
                 let _ = SetWindowPos(self.win, if in_game { HWND_TOPMOST } else { HWND_NOTOPMOST }, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOACTIVATE);
-                if IsIconic(self.win).as_bool() { let _ = ShowWindow(self.win, SW_SHOWNOACTIVATE); }
+                if IsIconic(self.win).as_bool() { let _ = ShowWindow(self.win, if activate && !in_game { SW_RESTORE } else { SW_SHOWNOACTIVATE }); }
+                self.wall();
                 if activate && !in_game { let _ = SetForegroundWindow(self.win); }
             } else {
                 let _ = ShowWindow(self.win, SW_HIDE);
@@ -225,6 +248,7 @@ impl App {
         self.overlay.style(s.bubble_side, s.bubble_size, s.bubble_time);
         panel::set_theme(s.theme);
         unsafe { glass(self.win); }
+        self.wall();
         if (s.lang == 1) != i18n::english() {
             i18n::set(s.lang);
             // Champion and item names come with the game data, loaded once: they follow at the next start.
@@ -393,7 +417,7 @@ impl App {
         let phase = if in_game || status.starts_with("Chargement") { "game" } else if status.starts_with("Sélection") { "select" } else if status.starts_with("En attente") { "off" } else { "other" };
         if phase != self.last_phase {
             // The menu comes up by itself for champion select, and gets out of the way when the game loads; Ctrl+Alt+M brings it back.
-            if phase == "select" { self.panel.local(Act::Nav(panel::Page::Game)); if !self.shown { self.show(true, true); } }
+            if phase == "select" { self.panel.local(Act::Nav(panel::Page::Game)); if !self.open() { self.show(true, true); } }
             // In game the window starts on the live board (Ctrl+Alt+M), hidden until asked for.
             // In game the window stays open behind the game (like Blitz), on the live board.
             if phase == "game" { self.panel.local(Act::Nav(panel::Page::Game)); }
@@ -500,12 +524,13 @@ unsafe extern "system" fn ctl_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
         WM_WAKE => with_app(|a| a.wake()).is_some(),
         WM_HOTKEY => with_app(|a| match wp.0 {
             1 => a.act(Act::Mute),
-            _ => { let on = !a.shown; a.show(on, true) }
+            // Behind other windows, the shortcut brings it forward rather than hiding it. In game it never has the keyboard.
+            _ => { let on = !a.open() || (a.last_phase != "game" && GetForegroundWindow() != a.win); a.show(on, true) }
         }).is_some(),
         WM_TIMER if wp.0 == TIMER_BOARD => with_app(|a| { a.board_tick(); a.spells_tick(); }).is_some(),
         WM_TIMER if wp.0 == TIMER_OVERLAY => with_app(|a| { let v = a.version(); if !a.overlay.tick(&mut a.imgs, &v) { let _ = KillTimer(a.ctl, TIMER_OVERLAY); } }).is_some(),
         WM_TRAY => with_app(|a| match (lp.0 & 0xFFFF) as u32 {
-            WM_LBUTTONUP => { let on = !a.shown; a.show(on, true) }
+            WM_LBUTTONUP => { let on = !a.open(); a.show(on, true) }
             WM_RBUTTONUP => {
                 let menu = CreatePopupMenu().unwrap_or_default();
                 let muted = lock(&a.shared).settings.muted;
@@ -535,22 +560,18 @@ unsafe fn glass(win: HWND) {
     let _ = DwmSetWindowAttribute(win, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
     let whole = windows::Win32::UI::Controls::MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 };
     let _ = DwmExtendFrameIntoClientArea(win, &whole);
-    // Windows' own acrylic adds a dense grey of its own; this plain blur (accent 3) leaves the tint to Blue, so the desktop really shows.
-    // SetWindowCompositionAttribute is not in the headers: attribute 19.
-    #[repr(C)] struct Accent { state: u32, flags: u32, tint: u32, anim: u32 }
-    #[repr(C)] struct Data { attr: u32, data: *mut Accent, size: usize }
-    let mut accent = Accent { state: std::env::var("BLUE_ACCENT").ok().and_then(|v| v.parse().ok()).unwrap_or(3), flags: 0, tint: 0x01000000, anim: 0 };
-    let mut data = Data { attr: 19, data: &mut accent, size: std::mem::size_of::<Accent>() };
-    let mut ok = false;
-    if let Some(f) = GetModuleHandleW(w!("user32.dll")).ok().and_then(|m| windows::Win32::System::LibraryLoader::GetProcAddress(m, windows::core::s!("SetWindowCompositionAttribute"))) {
-        let f: unsafe extern "system" fn(HWND, *mut Data) -> i32 = std::mem::transmute(f);
-        ok = f(win, &mut data) != 0;
-    }
-    if !ok {
-        let acrylic = DWMSBT_TRANSIENTWINDOW;
-        ok = DwmSetWindowAttribute(win, DWMWA_SYSTEMBACKDROP_TYPE, &acrylic as *const _ as _, 4).is_ok();
-    }
+    // With transparency effects off, Windows paints black behind the window: Blue then draws its own glass (App::wall).
+    let acrylic = DWMSBT_TRANSIENTWINDOW;
+    let ok = transparency() && DwmSetWindowAttribute(win, DWMWA_SYSTEMBACKDROP_TYPE, &acrylic as *const _ as _, 4).is_ok();
     panel::GLASS.store(ok, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Windows' "Transparency effects" setting.
+fn transparency() -> bool {
+    use windows::Win32::System::Registry::*;
+    let (mut v, mut n) = (1u32, 4u32);
+    let ok = unsafe { RegGetValueW(HKEY_CURRENT_USER, w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"), w!("EnableTransparency"), RRF_RT_REG_DWORD, None, Some(&mut v as *mut u32 as _), Some(&mut n)) };
+    ok.is_err() || v != 0
 }
 
 unsafe extern "system" fn panel_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -593,7 +614,7 @@ unsafe extern "system" fn panel_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
         WM_EXITSIZEMOVE => {
             let mut r = RECT::default();
             let _ = GetWindowRect(h, &mut r);
-            with_app(|a| { let mut st = lock(&a.shared); st.settings.window = Some((r.left, r.top)); st.settings.save(); });
+            with_app(|a| { { let mut st = lock(&a.shared); st.settings.window = Some((r.left, r.top)); st.settings.save(); } a.wall(); });
             LRESULT(0)
         }
         WM_MOUSEWHEEL => {
@@ -608,7 +629,7 @@ unsafe extern "system" fn panel_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
         }
         // Windows switched between light and dark apps: follow it when the setting says so.
         WM_SETTINGCHANGE => {
-            with_app(|a| { panel::set_theme(lock(&a.shared).settings.theme); glass(h); a.repaint(); });
+            with_app(|a| { panel::set_theme(lock(&a.shared).settings.theme); glass(h); a.wall(); });
             DefWindowProcW(h, m, wp, lp)
         }
         WM_CHAR => {
@@ -709,7 +730,7 @@ fn dump(out: &std::path::Path) {
     ingame.series = (0..20).map(|i| { let t = 30. * (i + 1) as f32; (t, (t * 11.) as u32 + 2500, (t * 10.2) as u32 + 2500 + if i > 12 { 900 } else { 0 }, ((t / 60. - 1.5).max(0.) * 5.6) as u32) }).collect();
     ingame.recent.push_back(Notice { text: "Soins en face : Soraka, Vladimir. Anti-soin : Marque du bourreau ou Rappel mortel.".into(), kind: Kind::Item, icons: vec![img::Icon::Champ("Soraka".into()), img::Icon::Item(3123)] });
     ingame.recent.push_back(Notice { text: "Drake dans 1 min. Drakes : 1 à 2.".into(), kind: Kind::Objective, icons: vec![] });
-    let mut idle = State { status: "En attente de League of Legends".into(), update: Some("1.2.0".into()), league_window: Some(0), ..clone_state(&base) };
+    let mut idle = State { status: "En attente de League of Legends".into(), update: Some("9.9.9".into()), league_window: Some(0), ..clone_state(&base) };
     // Real Arena data for the champion page (needs the network), and the details of every fake game for matchups and duos.
     if let Some(a) = builds::fetch_arena(222, &ver) { for g in &a.augments { for (aug, _) in &g.1 { img::Icon::Url(aug.icon.clone()).fetch(&ver); } } idle.arena.insert(222, a); }
     let mut ended = ingame.live.clone().unwrap();

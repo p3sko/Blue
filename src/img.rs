@@ -137,6 +137,27 @@ impl Images {
     /// Frees the decoded pictures, for when the menu closes: they come back from disk on the next open.
     pub fn clear(&mut self) { self.cache.clear(); self.cache.shrink_to_fit(); }
 
+    /// The desktop wallpaper as 64 x 64 blurred colors, for the glass where Windows' transparency is off. None for a plain color.
+    /// shortcut: one wallpaper, stretched over each screen; read each monitor's own if someone uses different ones.
+    pub fn wallpaper(&mut self) -> Option<Vec<[f32; 3]>> {
+        use windows::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETDESKWALLPAPER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS};
+        let mut name = [0u16; 260];
+        unsafe { SystemParametersInfoW(SPI_GETDESKWALLPAPER, 260, Some(name.as_mut_ptr() as _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)).ok()?; }
+        let name = String::from_utf16_lossy(&name[..name.iter().position(|&c| c == 0).unwrap_or(0)]);
+        if name.is_empty() { return None; }
+        let copy = std::path::PathBuf::from(std::env::var("APPDATA").ok()?).join("Microsoft\\Windows\\Themes\\TranscodedWallpaper");
+        let im = self.decode(&copy, 64, None).or_else(|| self.decode(std::path::Path::new(&name), 64, None))?;
+        let mut px: Vec<[f32; 3]> = im.px.iter().map(|p| [16, 8, 0].map(|k| (p >> k & 255) as f32)).collect();
+        for _ in 0..3 {
+            px = (0..64 * 64i32).map(|i| {
+                let mut sum = [0.; 3];
+                for dy in -1..=1 { for dx in -1..=1 { let q = px[((i / 64 + dy).clamp(0, 63) * 64 + (i % 64 + dx).clamp(0, 63)) as usize]; for k in 0..3 { sum[k] += q[k] / 9.; } } }
+                sum
+            }).collect();
+        }
+        Some(px)
+    }
+
     fn decode(&mut self, path: &std::path::Path, size: i32, crop: Option<(f32, f32)>) -> Option<Img> {
         if !path.exists() { return None; }
         unsafe {

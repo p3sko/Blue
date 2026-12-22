@@ -36,13 +36,16 @@ Pas besoin de droits administrateur. Blue s'installe dans ton dossier utilisateu
 **En partie**, des petites bulles discrètes au milieu à droite de l'écran :
 - objectifs une minute avant (Drake, Larves, Héraut, Nashor, âme du dragon), puis l'heure du prochain dès qu'il tombe ;
 - avec Tab, en haut de l'écran : rang et LP des 10 joueurs, leur taux de victoire, celui sur leur champion et s'ils ont l'habitude de le jouer ;
-- **quoi acheter maintenant** avec ton or, adapté à l'équipe adverse (anti-soin, résistances, pénétration), annoncé quand tu es mort ou quand l'objet devient finançable ;
-- pics de puissance, ordre des compétences, repères de farm et de vision ;
+- **quoi acheter maintenant** avec ton or, adapté à l'équipe adverse et aux objets que tu as déjà pris, annoncé quand tu es mort ou quand l'objet devient finançable ;
+- **toute la partie, au bord de l'écran** : l'ordre des compétences niveau par niveau et trois combos de ton champion (désactivable) ;
+- pics de puissance, repères de farm et de vision ;
 - la voix est désactivée par défaut et **Ctrl+Alt+B** coupe tout.
 
 **Après la partie** : une note sur 100, ta participation aux kills, ton face-à-face avec l'adversaire de voie, ton point fort, deux axes de progrès, l'or des deux équipes minute par minute.
 
-**Le reste de l'appli** : profil (courbe de LP, rôles joués, séries, meilleures heures, comparaison avec tes potes), historique détaillé, tier list par rôle et par rang (ARAM compris), fiches des champions et des objets (avec les augments Arena), potes et vos parties ensemble, notes du patch, quiz.
+**Entre deux parties** : ton rang, ta journée, le point à travailler, tes stats contre les repères de ton rang, tes trois mains, tes dernières parties et le classement de tes potes.
+
+**Le reste de l'appli** : profil (courbe de LP, stats par file,  rôles joués, séries, meilleures heures, comparaison avec tes potes), historique détaillé, tier list par rôle et par rang (ARAM compris), fiches des champions et des objets (avec les augments Arena), potes et vos parties ensemble, notes du patch, quiz.
 
 Les bulles s'affichent si League tourne en **plein écran fenêtré** ; en plein écran exclusif, seule la voix passe.
 
@@ -55,7 +58,7 @@ Les bulles s'affichent si League tourne en **plein écran fenêtré** ; en plein
 
 ## Léger, et dans les règles de Riot
 
-- Un seul exe d'environ 1,5 Mo, 5 à 7 Mo de mémoire en partie, moins de 1 % de processeur. Pas de pub, pas de compte.
+- Un seul exe d'environ 2 Mo, autour de 40 Mo de mémoire fenêtre ouverte, presque aucun processeur au repos. Pas de pub, pas de compte.
 - Blue lit uniquement les API officielles du client et de la partie. Il ne lit jamais la mémoire du jeu, ne capture pas l'écran, n'affiche aucune information cachée (temps de recharge ennemis) et ne lève pas l'anonymat de la sélection classée.
 - Les conseils sont des options, jamais des ordres.
 

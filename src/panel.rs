@@ -59,11 +59,14 @@ pub struct Theme { bg: u32, side: u32, card: u32, line: u32, ink: u32, muted: u3
 /// Light and dark, both checked for contrast: body text at least 4.5:1 on its card (WCAG AA).
 pub const THEMES: [(&str, Theme); 2] = [
     ("Clair", Theme { bg: 0xF3F4F6, side: 0xFFFFFF, card: 0xFFFFFF, line: 0xE0E3E7, ink: 0x16181C, muted: 0x59616C, teal: 0x1E5BD8, gold: 0x1E5BD8, off: 0x9AA1AB, blue: 0x1E5BD8, red: 0xC23A30, green: 0x157A4B, label: 0x16181C, light: true }),
-    ("Sombre", Theme { bg: 0x111317, side: 0x0C0D10, card: 0x1A1D22, line: 0x2B3037, ink: 0xECEEF1, muted: 0x9AA2AC, teal: 0x5B95F5, gold: 0x7DBDF2, off: 0x2E333A, blue: 0x5B95F5, red: 0xEB6158, green: 0x45BF84, label: 0xECEEF1, light: false }),
+    ("Sombre", Theme { bg: 0x111317, side: 0x0C0D10, card: 0x1A1D22, line: 0x2B3037, ink: 0xECEEF1, muted: 0xAEB7C4, teal: 0x5B95F5, gold: 0x7DBDF2, off: 0x2E333A, blue: 0x5B95F5, red: 0xEB6158, green: 0x45BF84, label: 0xECEEF1, light: false }),
 ];
 /// How strongly each surface tints what is behind it. The window is a pane over the blurred desktop, cards are panes over it.
 const BG_A: [f32; 2] = [0.46, 0.42];
-const CARD_A: [f32; 2] = [0.50, 0.065];
+const CARD_A: [f32; 2] = [0.50, 0.38];
+/// Dark glass is a night blue, not black: over a dark desktop it still reads as glass, over a bright one its cards keep the text legible.
+const NIGHT: u32 = 0x17203A;
+const NIGHT_CARD: u32 = 0x25304A;
 const EDGE_A: [f32; 2] = [0.13, 0.20];
 const SLOT_A: f32 = 0.07;
 const BUTTON_A: f32 = 0.09;
@@ -87,11 +90,35 @@ fn windows_light() -> bool {
 }
 pub fn dark() -> bool { !th().light }
 fn pick(a: [f32; 2]) -> f32 { a[dark() as usize] }
+/// The blurred wallpaper (img.rs) and the part of its screen the window covers: x, y, width, height, from 0 to 1.
+pub struct Wall { pub px: Vec<[f32; 3]>, pub part: [f32; 4] }
+impl Wall {
+    /// Soft lights of Blue's own, for behind the glass when the wallpaper is black or a plain color: glass needs something to show.
+    pub fn lights() -> Vec<[f32; 3]> {
+        let (base, lights): ([f32; 3], [([f32; 3], f32, f32, f32); 4]) = if dark() {
+            ([12., 16., 34.], [([38., 104., 214.], 0.12, 0.05, 0.55), ([24., 150., 168.], 0.95, 0.85, 0.50), ([112., 62., 190.], 0.05, 0.95, 0.50), ([34., 76., 170.], 0.80, 0.10, 0.45)])
+        } else {
+            ([226., 234., 246.], [([150., 190., 255.], 0.12, 0.05, 0.60), ([150., 226., 222.], 0.95, 0.85, 0.55), ([214., 188., 250.], 0.05, 0.95, 0.55), ([176., 206., 255.], 0.80, 0.10, 0.50)])
+        };
+        (0..64 * 64).map(|i| {
+            let (x, y) = ((i % 64) as f32 / 63., (i / 64) as f32 / 63.);
+            lights.iter().fold(base, |p, (c, cx, cy, r)| { let k = (1. - ((x - cx).powi(2) + (y - cy).powi(2)).sqrt() / r).max(0.); let k = k * k * (3. - 2. * k); [0, 1, 2].map(|j| p[j] * (1. - k) + c[j] * k) })
+        }).collect()
+    }
+    fn at(&self, fx: f32, fy: f32) -> [f32; 3] {
+        let (u, v) = (((self.part[0] + fx * self.part[2]) * 64. - 0.5).clamp(0., 62.99), ((self.part[1] + fy * self.part[3]) * 64. - 0.5).clamp(0., 62.99));
+        let (x, y, tx, ty) = (u as usize, v as usize, u.fract(), v.fract());
+        let q = |dx: usize, dy: usize| self.px[(y + dy) * 64 + x + dx];
+        let (a, b, c, d) = (q(0, 0), q(1, 0), q(0, 1), q(1, 1));
+        [0, 1, 2].map(|k| (a[k] * (1. - tx) + b[k] * tx) * (1. - ty) + (c[k] * (1. - tx) + d[k] * tx) * ty)
+    }
+}
 /// The window's own surface, premultiplied: a tint over the blurred desktop, light falling from the top edge, and two soft glows of the
 /// accent that give the glass its depth. Opaque where Windows does not blur.
-fn surface(w: i32, h: i32) -> Vec<u32> {
+fn surface(w: i32, h: i32, wall: Option<&Wall>) -> Vec<u32> {
     let glass = GLASS.load(std::sync::atomic::Ordering::Relaxed);
-    let (dark, base) = (dark(), th().bg);
+    let (dark, base) = (dark(), if (glass || wall.is_some()) && dark() { NIGHT } else { th().bg });
+    let tint = pick(BG_A);
     let a0 = if glass { pick(BG_A) } else { 1. };
     let ch = |c: u32, k: u32| (c >> k & 255) as f32;
     let (fw, fh) = (w as f32, h as f32);
@@ -99,11 +126,12 @@ fn surface(w: i32, h: i32) -> Vec<u32> {
     let mut out = Vec::with_capacity((w * h) as usize);
     let mut noise = 0x9E37_79B9u32;
     for y in 0..h {
-        let light = (1. - y as f32 / (fh * 0.30)).max(0.).powi(2) * if dark { 0.09 } else { 0.45 };
+        let light = (1. - y as f32 / (fh * 0.30)).max(0.).powi(2) * if dark { 0.12 } else { 0.45 };
         for x in 0..w {
             let (px, py) = (x as f32, y as f32);
             let layers = [(0x3E8BFF, glow(px, py, fw * 0.22, -fh * 0.10, fw * 0.62) * if dark { 0.20 } else { 0.16 }), (0x35D0C0, glow(px, py, fw * 0.98, fh * 1.05, fw * 0.55) * if dark { 0.15 } else { 0.14 }), (0xFFFFFF, light)];
             let (mut p, mut a) = ([ch(base, 16) * a0, ch(base, 8) * a0, ch(base, 0) * a0], a0);
+            if let Some(wall) = wall { let c = wall.at(px / fw, py / fh); for k in 0..3 { p[k] = p[k] * tint + c[k] * (1. - tint); } }
             for (c, k) in layers { p = [p[0] * (1. - k) + ch(c, 16) * k, p[1] * (1. - k) + ch(c, 8) * k, p[2] * (1. - k) + ch(c, 0) * k]; a = a * (1. - k) + k; }
             // Half a level of noise hides the steps such soft gradients would show.
             noise ^= noise << 13; noise ^= noise >> 17; noise ^= noise << 5;
@@ -179,6 +207,7 @@ pub struct Panel {
     header_hits: usize,
     /// The window's surface, kept between paints with what it was made for.
     back: ((i32, i32, bool, bool), Vec<u32>),
+    wall: Option<Wall>,
     /// The search field has the keyboard, the results on screen, and the one Enter opens.
     pub typing: bool,
     results: Vec<Act>,
@@ -300,7 +329,7 @@ fn tooltip(d: &Data, icon: &Icon) -> Option<(String, String)> {
 impl Panel {
     pub fn new(scale: f32) -> Panel {
         let f = Fonts::new(scale);
-        Panel { scale, f, hits: Vec::new(), lift: [0.; PAGES.len()], tabs: [RECT::default(); PAGES.len()], header_hits: 0, back: Default::default(), typing: false, results: Vec::new(), choice: 0, filter: 0, page: Page::Profile, scroll: [0; 9], content_h: 0, vp: RECT::default(), query: String::new(), role: 0, tier_role: 3, rank: None, cat: 0, champ: None, champ_role: None, item: None, wants: Vec::new(), rune_page: 0, share: None, game: None, friend: None, compare: Vec::new(), quiz: None, quiz_score: (0, 0), mouse: (-1, -1), side_open: false, focus: None, tour: None, exporting: false, recap_rect: None,
+        Panel { scale, f, hits: Vec::new(), lift: [0.; PAGES.len()], tabs: [RECT::default(); PAGES.len()], header_hits: 0, back: Default::default(), wall: None, typing: false, results: Vec::new(), choice: 0, filter: 0, page: Page::Profile, scroll: [0; 9], content_h: 0, vp: RECT::default(), query: String::new(), role: 0, tier_role: 3, rank: None, cat: 0, champ: None, champ_role: None, item: None, wants: Vec::new(), rune_page: 0, share: None, game: None, friend: None, compare: Vec::new(), quiz: None, quiz_score: (0, 0), mouse: (-1, -1), side_open: false, focus: None, tour: None, exporting: false, recap_rect: None,
             seed: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(7) | 1 }
     }
     pub fn width(&self) -> i32 { self.px(1020.) }
@@ -316,6 +345,7 @@ impl Panel {
         let tip = if inside { TIP_SINK.with(|t| t.borrow().iter().rposition(|(r, _)| vx >= r.left && vx < r.right && vy >= r.top && vy < r.bottom)) } else { None };
         (hit, tip)
     }
+    pub fn set_wall(&mut self, wall: Option<Wall>) { self.wall = wall; self.back.1.clear(); }
     pub fn searching(&self) -> bool { self.typing || !self.query.is_empty() }
     pub fn is_header(&self, y: i32) -> bool { y < self.px(HEADER) }
 
@@ -530,7 +560,7 @@ impl Panel {
     fn backdrop(&mut self, c: &mut Canvas, ox: i32, oy: i32) {
         let (w, h) = (self.width(), self.height());
         let key = (w, h, dark(), GLASS.load(std::sync::atomic::Ordering::Relaxed));
-        if self.back.0 != key { self.back = (key, surface(w, h)); }
+        if self.back.0 != key || self.back.1.is_empty() { self.back = (key, surface(w, h, self.wall.as_ref())); }
         let (cw, ch) = (c.w as usize, c.h as usize);
         for y in 0..ch { let from = (y + oy as usize) * w as usize + ox as usize; c.px()[y * cw..(y + 1) * cw].copy_from_slice(&self.back.1[from..from + cw]); }
     }
@@ -688,8 +718,7 @@ impl Panel {
     /// A card: a lighter pane over the window's glass.
     fn card_bg(&self, cc: &mut Canvas, r: RECT) { self.tinted_card(cc, r, th().card, pick(CARD_A)); }
     fn tinted_card(&self, cc: &mut Canvas, r: RECT, fill: u32, a: f32) {
-        // On the dark theme a pane is lit rather than filled: white at a few percent.
-        let fill = if fill == th().card && dark() { 0xFFFFFF } else { fill };
+        let fill = if fill == th().card && dark() { NIGHT_CARD } else { fill };
         cc.pane(r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32, CARD_R * self.scale, fill, a, th().ink, pick(EDGE_A), self.scale);
     }
     /// What floats over the page (tooltip, search results, tour): nearly opaque, with a soft shadow.
@@ -1616,7 +1645,7 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
         let rh = self.px(46.);
         for (n, r) in rows.iter().enumerate() {
             if y + rh >= 0 && y <= cc.h {
-                if n % 2 == 0 { cc.rrect(0., y as f32, cc.w as f32, rh as f32, 8. * s, th().card, pick(CARD_A)); }
+                if n % 2 == 0 { cc.rrect(0., y as f32, cc.w as f32, rh as f32, 8. * s, if dark() { NIGHT_CARD } else { th().card }, pick(CARD_A)); }
                 cc.text(&(n + 1).to_string(), f.bold, th().muted, rect(cols[0] + self.px(8.), y, self.px(36.), rh), L);
                 let (lab, col) = tier_badge(r.tier);
                 cc.rrect((cols[1] + self.px(6.)) as f32, (y + self.px(11.)) as f32, self.px(34.) as f32, self.px(24.) as f32, 6. * s, col, 1.);
@@ -1754,7 +1783,8 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
         let (tx, tw) = (x + medal, w - medal - self.px(6.));
         cc.text(&r.queue, f.tiny, soft, rect(tx, y, tw, self.px(16.)), L);
         if r.tier.is_empty() { cc.text("Non classé", f.bold, soft, rect(tx, y + self.px(18.), tw, self.px(22.)), L); return; }
-        let col = if on_art { tier_raw(&r.tier) } else { tier_color(&r.tier) };
+        // Iron and bronze are too dark for the shaded art.
+        let col = if on_art { draw::lerp(tier_raw(&r.tier), 0xFFFFFF, 0.5) } else { tier_color(&r.tier) };
         cc.text(&format!("{} {} · {} LP", tier_fr(&r.tier), r.division, r.lp).replace("  ", " "), f.bold, col, rect(tx, y + self.px(16.), tw, self.px(22.)), L);
         let games = r.wins + r.losses;
         // The client hides other players' losses: no win rate from a zero that is not one.
@@ -1890,7 +1920,7 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
                 // The shade follows the art's rounded corners.
                 let out = (r - (i as f32 + 0.5).min(cc.w as f32 - i as f32 - 0.5)).max(0.);
                 let inset = r - (r * r - out * out).max(0.).sqrt();
-                cc.rrect(i as f32, y as f32 + inset, 1., head as f32 - 2. * inset, 0., 0x0B0D10, 0.35 + 0.5 * k);
+                cc.rrect(i as f32, y as f32 + inset, 1., head as f32 - 2. * inset, 0.5, 0x0B0D10, 0.50 + 0.35 * k);
             }
             (0xFFFFFF, 0xD5DAE0)
         } else { self.card_bg(cc, rect(0, y, cc.w, head)); (th().ink, th().muted) };
