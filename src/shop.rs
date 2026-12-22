@@ -115,7 +115,7 @@ pub fn plan(d: &Data, s: &Snapshot, b: &Build) -> Vec<Step> {
         if i == 0 { if let Some((bt, why)) = shoes.clone() { push(&mut steps, bt, why); } }
     }
     if core.is_empty() { if let Some((bt, why)) = shoes { push(&mut steps, bt, why); } }
-    if left_main { if let Some(st) = steps.iter_mut().find(|x| core.iter().any(|&c| sold(d, c) == x.item)) { st.why.get_or_insert("la suite qui gagne le plus avec tes achats".into()); } }
+    if left_main { if let Some(st) = steps.iter_mut().find(|x| core.iter().any(|&c| sold(d, c) == x.item)) { st.why.get_or_insert("meilleure suite avec tes achats".into()); } }
     // Answers to the enemy team, right after the core.
     if healers.len() >= 2 && !steps.iter().map(|x| &x.item).chain(own).any(|&x| ANTI_HEAL.iter().any(|&a| made_of(d, x, a))) {
         let item = match my_class { "adc" => 3033, "mage" => 3165, "tank" => 3075, _ => 6609 };
@@ -143,8 +143,19 @@ pub fn plan(d: &Data, s: &Snapshot, b: &Build) -> Vec<Step> {
     let floor = known.map(|x| x.0).unwrap_or(first) + DRIFT;
     let other = d.items.iter().filter(|(&i, x)| finished(d, i) && buyable(d, i) && !done(d, own, i) && !own.iter().any(|&o| clash(d, o, i)) && progress(d, i, &loose) * 2 >= x.gold)
         .map(|(&i, _)| started(i)).max().filter(|x| x.0 >= floor && !steps.iter().any(|s| s.item == x.1));
-    if let Some((_, id)) = other.or(known) {
-        let why = steps.iter().position(|x| x.item == id).and_then(|i| steps.remove(i).why).unwrap_or_else(|| "tu l'as déjà commencé".into());
+    // A real component that fits nothing next says where the player is heading: the item it goes into, first the one this champion finishes most.
+    let stray = || {
+        let used = |i: u32| steps.first().is_some_and(|x| made_of(d, x.item, i));
+        let piece = loose.iter().copied().filter(|&i| !used(i) && d.items.get(&i).is_some_and(|x| x.gold >= 700 && !x.into.is_empty()) && !boots(d, i)).max_by_key(|i| d.items[i].gold)?;
+        if let Some(x) = steps.iter().find(|x| core.iter().any(|&c| sold(d, c) == x.item) && made_of(d, x.item, piece)) { return Some(started(x.item)); }
+        let games = |id: u32| b.routes.iter().filter(|r| r.1 >= 10 && r.0.iter().any(|&i| sold(d, i) == id)).map(|r| r.1).sum::<u32>() + steps.iter().any(|x| x.item == id) as u32;
+        // Nobody finishes it on this champion: then the one whose stats are closest to the usual build.
+        let alike = |id: u32| d.items[&id].tags.iter().filter(|t| core.iter().any(|c| d.items.get(c).is_some_and(|x| x.tags.contains(t)))).count();
+        d.items.keys().copied().filter(|&i| made_of(d, i, piece) && finished(d, i) && buyable(d, i) && !done(d, own, i) && !own.iter().any(|&o| clash(d, o, i)))
+            .map(|i| (games(i), alike(i), i)).filter(|x| x.0 + x.1 as u32 > 0).max().map(|x| started(x.2))
+    };
+    if let Some((_, id)) = other.or(known).or_else(stray) {
+        let why = steps.iter().position(|x| x.item == id).and_then(|i| steps.remove(i).why).unwrap_or_else(|| "déjà commencé".into());
         steps.retain(|x| !clash(d, x.item, id));
         steps.insert(0, Step { item: id, why: Some(why) });
     }
@@ -195,13 +206,13 @@ pub fn advise(d: &Data, plan: &[Step], owned: &[u32], gold: u32) -> Option<Advic
 }
 
 /// The advice in one sentence, for a notice or the voice.
-pub fn sentence(d: &Data, a: &Advice, gold: u32) -> String {
+pub fn sentence(d: &Data, a: &Advice) -> String {
     let target = d.item_name(a.target);
     let why = a.why.as_ref().map(|w| format!(" ({w})")).unwrap_or_default();
-    if a.finish { return format!("{gold} po : tu peux terminer {target}{why}."); }
-    if a.buy.is_empty() { return format!("Prochain objet : {target}{why}. Encore {} po pour la pièce la moins chère.", a.short); }
+    if a.finish { return format!("Achetable : {target}, {} po{why}.", a.cost); }
+    if a.buy.is_empty() { return format!("Prochain objet : {target}{why}. Il manque {} po.", a.short); }
     let parts: Vec<String> = a.buy.iter().map(|&i| d.item_name(i)).collect();
-    format!("Achète {} ({} po) pour {target}{why}.", parts.join(" + "), a.cost)
+    format!("Achat : {}, {} po, vers {target}{why}.", parts.join(" + "), a.cost)
 }
 
 #[cfg(test)]
@@ -249,7 +260,7 @@ mod tests {
         assert!(done.finish && done.remaining == 3450 - 875 - 1300 - 600);
         let poor = advise(&d, &p, &[], 100).unwrap();
         assert!(poor.buy.is_empty() && poor.short == 500);
-        assert!(sentence(&d, &a, 2000).starts_with("Achète Épée + Cape (1900 po) pour Lame d'infini"));
+        assert!(sentence(&d, &a).starts_with("Achat : Épée + Cape, 1900 po, vers Lame d'infini"));
     }
     #[test]
     fn plan_skips_what_cannot_be_bought_and_advice_what_is_behind() {
@@ -299,12 +310,19 @@ mod tests {
         let (p, why) = with(&d, &b, &[9003]);
         assert_eq!(p[..2], [3006, 9004]);
         assert!(why.is_none() && !p.contains(&9003) && !p.contains(&9001));
-        assert!(with(&d, &b, &[9003, 3006]).1.unwrap().contains("gagne le plus"));
+        assert!(with(&d, &b, &[9003, 3006]).1.unwrap().contains("meilleure suite"));
         // An item no path has: the usual path goes on.
         assert_eq!(with(&d, &b, &[9006]).0[0], 9001);
         // Pieces of an item nobody plans: it is finished first.
         let (p, why) = with(&d, &b, &[1038, 1037]);
-        assert_eq!((p[0], why.as_deref()), (3031, Some("tu l'as déjà commencé")));
+        assert_eq!((p[0], why.as_deref()), (3031, Some("déjà commencé")));
+        // One real component is enough to follow: here a fourth of 9010, which nobody plans but whose stats are the build's, not 9011's.
+        let mut lone = data();
+        for (id, gold, from, into, tag) in [(9001, 3000, vec![], vec![], "Damage"), (9012, 800, vec![], vec![9010, 9011], "Armor"), (9010, 3200, vec![9012], vec![], "Damage"), (9011, 3300, vec![9012], vec![], "Health")] {
+            lone.items.insert(id, Item { name: id.to_string(), gold, from, into, tags: vec![tag.into()], shop: true, ..Default::default() });
+        }
+        let usual = Build { core: vec![9001], ..build() };
+        assert_eq!((with(&lone, &usual, &[9012]).0[0], with(&lone, &usual, &[]).0[0]), (9010, 9001));
         // A cheap anti-heal piece is not a wish to finish its item first.
         assert_eq!(with(&d, &Build { late: vec![3033], ..b.clone() }, &[3123]).0[0], 9001);
         // Two Last Whisper items cannot be owned together, and the Tear bought on purpose does not pull its item forward.

@@ -3,7 +3,7 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 
-pub struct Canvas { pub dc: HDC, bmp: HBITMAP, old: HGDIOBJ, bits: *mut u32, pub w: i32, pub h: i32, pub max_r: f32 }
+pub struct Canvas { pub dc: HDC, bmp: HBITMAP, old: HGDIOBJ, bits: *mut u32, pub w: i32, pub h: i32 }
 
 impl Canvas {
     pub fn new(w: i32, h: i32) -> Canvas {
@@ -16,7 +16,7 @@ impl Canvas {
             let bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &mut bits, None, 0).unwrap_or_default();
             let old = SelectObject(dc, bmp);
             SetBkMode(dc, TRANSPARENT);
-            Canvas { dc, bmp, old, bits: bits as *mut u32, w, h, max_r: f32::INFINITY }
+            Canvas { dc, bmp, old, bits: bits as *mut u32, w, h }
         }
     }
     pub fn px(&mut self) -> &mut [u32] { if self.bits.is_null() { &mut [] } else { unsafe { std::slice::from_raw_parts_mut(self.bits, (self.w * self.h) as usize) } } }
@@ -81,8 +81,7 @@ impl Canvas {
     }
 
     pub fn rrect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, rgb: u32, a: f32) {
-        // Blue's look is near-square: a canvas can cap every rounding at once.
-        let r = r.min(self.max_r);
+        let r = r.min(w / 2.).min(h / 2.);
         let (cx, cy, hw, hh) = (x + w / 2., y + h / 2., w / 2. - r, h / 2. - r);
         for py in y.floor() as i32..(y + h).ceil() as i32 {
             for px in x.floor() as i32..(x + w).ceil() as i32 {
@@ -173,33 +172,91 @@ impl Canvas {
         self.husky(x + size / 2., y + size * 0.54, size * 0.36, 0., 0xF6FAFD, &grad, alpha);
     }
 
-    /// GDI text straight onto the bitmap: for opaque windows, where ClearType looks best.
-    pub fn text(&mut self, s: &str, font: HFONT, rgb: u32, mut r: RECT, flags: DRAW_TEXT_FORMAT) {
-        // DrawTextW with an empty buffer and an ellipsis flag crashes: nothing to draw anyway.
-        if s.is_empty() { return; }
-        let s = crate::i18n::tr(s);
-        let mut w: Vec<u16> = s.encode_utf16().collect();
-        unsafe {
-            SelectObject(self.dc, font);
-            SetTextColor(self.dc, COLORREF(bgr(rgb)));
-            // A single line is never cut at the top or bottom by a tight box.
-            let flags = if flags.0 & DT_SINGLELINE.0 != 0 { flags | DT_NOCLIP } else { flags };
-            DrawTextW(self.dc, &mut w, &mut r, flags | DT_NOPREFIX);
+    /// A pane of glass: a translucent fill and a hairline edge, brighter at the top where light would catch it.
+    pub fn pane(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, fill: u32, fa: f32, edge: u32, ea: f32, line: f32) {
+        let r = r.min(w / 2.).min(h / 2.);
+        let (cx, cy, hw, hh) = (x + w / 2., y + h / 2., w / 2. - r, h / 2. - r);
+        for py in y.floor() as i32..(y + h).ceil() as i32 {
+            let light = 1. - 0.5 * ((py as f32 + 0.5 - y) / h).clamp(0., 1.);
+            for px in x.floor() as i32..(x + w).ceil() as i32 {
+                let (dx, dy) = ((px as f32 + 0.5 - cx).abs() - hw, (py as f32 + 0.5 - cy).abs() - hh);
+                let dist = (dx.max(0.).powi(2) + dy.max(0.).powi(2)).sqrt() + dx.max(dy).min(0.) - r;
+                let cov = (0.5 - dist).clamp(0., 1.);
+                if cov <= 0. { continue; }
+                self.blend(px, py, fill, fa * cov);
+                self.blend(px, py, edge, ea * light * (cov - (0.5 - dist - line).clamp(0., 1.)));
+            }
         }
     }
 
-    /// Text on a transparent bitmap: drawn white on black in a scratch bitmap, then that gray used as the coverage of `rgb`.
-    pub fn text_alpha(&mut self, s: &str, font: HFONT, rgb: u32, r: RECT, flags: DRAW_TEXT_FORMAT) {
-        let mut mask = Canvas::new(self.w, self.h);
-        mask.clear(0, 255);
-        mask.text(s, font, 0xFFFFFF, r, flags);
-        let m = mask.px().to_vec();
-        for y in r.top.max(0)..r.bottom.min(self.h) {
-            for x in r.left.max(0)..r.right.min(self.w) {
-                let c = m[(y * self.w + x) as usize] >> 8 & 255;
-                if c > 0 { self.blend(x, y, rgb, c as f32 / 255.); }
+    /// The soft shadow of a rounded box, `blur` pixels wide.
+    pub fn shadow(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, blur: f32, a: f32) {
+        let r = r.min(w / 2.).min(h / 2.);
+        let (cx, cy, hw, hh) = (x + w / 2., y + h / 2., w / 2. - r, h / 2. - r);
+        for py in (y - blur) as i32..(y + h + blur) as i32 {
+            for px in (x - blur) as i32..(x + w + blur) as i32 {
+                let (dx, dy) = (((px as f32 + 0.5 - cx).abs() - hw).max(0.), ((py as f32 + 0.5 - cy).abs() - hh).max(0.));
+                let t = (1. - ((dx * dx + dy * dy).sqrt() - r) / blur).clamp(0., 1.);
+                self.blend(px, py, 0, a * t * t);
             }
         }
+    }
+
+    /// A thin line with round ends.
+    pub fn stroke(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, w: f32, rgb: u32, a: f32) {
+        let (vx, vy) = (x1 - x0, y1 - y0);
+        let len2 = (vx * vx + vy * vy).max(0.001);
+        for py in (y0.min(y1) - w - 1.) as i32..=(y0.max(y1) + w + 1.) as i32 {
+            for px in (x0.min(x1) - w - 1.) as i32..=(x0.max(x1) + w + 1.) as i32 {
+                let (qx, qy) = (px as f32 + 0.5 - x0, py as f32 + 0.5 - y0);
+                let t = ((qx * vx + qy * vy) / len2).clamp(0., 1.);
+                let d = ((qx - t * vx).powi(2) + (qy - t * vy).powi(2)).sqrt() - w / 2.;
+                self.blend(px, py, rgb, a * (0.5 - d).clamp(0., 1.));
+            }
+        }
+    }
+    /// The close and minimize signs, `k` half their size, in the same thin line.
+    pub fn sign(&mut self, close: bool, cx: f32, cy: f32, k: f32, w: f32, rgb: u32) {
+        if close { self.stroke(cx - k, cy - k, cx + k, cy + k, w, rgb, 1.); self.stroke(cx - k, cy + k, cx + k, cy - k, w, rgb, 1.); } else { self.stroke(cx - k, cy, cx + k, cy, w, rgb, 1.); }
+    }
+
+    /// Text, over opaque or translucent pixels alike: GDI would erase the alpha it writes on, so it draws white on black in a
+    /// scratch bitmap, and that becomes the coverage of `rgb`. The mean of ClearType's three channels gives smooth gray edges.
+    pub fn text(&mut self, s: &str, font: HFONT, rgb: u32, r: RECT, flags: DRAW_TEXT_FORMAT) {
+        // DrawTextW with an empty buffer and an ellipsis flag crashes: nothing to draw anyway.
+        if s.is_empty() { return; }
+        thread_local! { static SCRATCH: std::cell::RefCell<Option<Canvas>> = const { std::cell::RefCell::new(None) }; }
+        // A single line is never cut at the top or bottom by a tight box.
+        let single = flags.0 & DT_SINGLELINE.0 != 0;
+        let (mx, my) = if single { (4, 14) } else { (2, 2) };
+        let (x0, y0) = ((r.left - mx).max(0), (r.top - my).max(0));
+        let (w, h) = ((r.right + mx).min(self.w) - x0, (r.bottom + my).min(self.h) - y0);
+        if w <= 0 || h <= 0 { return; }
+        let t = crate::i18n::tr(s);
+        let mut wide: Vec<u16> = t.encode_utf16().collect();
+        SCRATCH.with(|c| {
+            let mut c = c.borrow_mut();
+            if !c.as_ref().is_some_and(|c| c.w >= w && c.h >= h) {
+                let (pw, ph) = c.as_ref().map(|c| (c.w, c.h)).unwrap_or((0, 0));
+                *c = Some(Canvas::new(w.max(pw), h.max(ph)));
+            }
+            let m = c.as_mut().unwrap();
+            let stride = m.w as usize;
+            for y in 0..h as usize { m.px()[y * stride..y * stride + w as usize].fill(0); }
+            let mut at = RECT { left: r.left - x0, top: r.top - y0, right: r.right - x0, bottom: r.bottom - y0 };
+            unsafe {
+                SelectObject(m.dc, font);
+                SetTextColor(m.dc, COLORREF(0xFFFFFF));
+                DrawTextW(m.dc, &mut wide, &mut at, if single { flags | DT_NOCLIP } else { flags } | DT_NOPREFIX);
+                let _ = GdiFlush();
+            }
+            for y in 0..h {
+                for x in 0..w {
+                    let p = m.px()[y as usize * stride + x as usize] & 0xFFFFFF;
+                    if p != 0 { self.blend(x0 + x, y0 + y, rgb, ((p >> 16) + (p >> 8 & 255) + (p & 255)) as f32 / 765.); }
+                }
+            }
+        });
     }
 }
 
@@ -215,40 +272,20 @@ pub fn premul(rgb: u32, a: f32) -> u32 {
     let ch = |s: u32| ((rgb >> s & 255) as f32 * a) as u32;
     ((a * 255.) as u32) << 24 | ch(16) << 16 | ch(8) << 8 | ch(0)
 }
-/// 0xRRGGBB to GDI's COLORREF order.
-pub fn bgr(rgb: u32) -> u32 { (rgb & 255) << 16 | (rgb & 0xFF00) | (rgb >> 16 & 255) }
 
-/// Windows 11's own UI face when it is there (as in Settings and the Store), else Segoe UI: Blue reads like the system around it.
-fn ui_face(display: bool) -> &'static str {
-    static FACES: std::sync::OnceLock<(&'static str, &'static str)> = std::sync::OnceLock::new();
-    let f = FACES.get_or_init(|| {
-        let probe = "Segoe UI Variable Text";
-        let font = font_face(probe, 14, 400, true);
-        let mut name = [0u16; 64];
-        let n = unsafe {
-            let dc = CreateCompatibleDC(None);
-            let old = SelectObject(dc, font);
-            let n = GetTextFaceW(dc, Some(&mut name));
-            SelectObject(dc, old);
-            let _ = DeleteDC(dc);
-            let _ = DeleteObject(font);
-            n
-        };
-        let got = String::from_utf16_lossy(&name[..(n.max(1) - 1) as usize]);
-        if got.eq_ignore_ascii_case(probe) { ("Segoe UI Variable Text", "Segoe UI Variable Display") } else { ("Segoe UI", "Segoe UI") }
+/// Blue's typeface, Outfit (SIL Open Font License, assets/fonts/OFL.txt), carried inside the exe and seen by this process only.
+/// Each weight is its own family for GDI, which would otherwise thicken the regular one by itself.
+pub fn font(px: i32, weight: i32) -> HFONT {
+    static LOADED: std::sync::Once = std::sync::Once::new();
+    LOADED.call_once(|| {
+        for f in [&include_bytes!("../assets/fonts/Outfit-Light.ttf")[..], include_bytes!("../assets/fonts/Outfit-Regular.ttf"), include_bytes!("../assets/fonts/Outfit-Medium.ttf")] {
+            let n = 0u32;
+            unsafe { AddFontMemResourceEx(f.as_ptr() as _, f.len() as u32, None, &n); }
+        }
     });
-    if display { f.1 } else { f.0 }
-}
-
-pub fn font(px: i32, weight: i32, cleartype: bool) -> HFONT { font_face(ui_face(false), px, weight, cleartype) }
-
-/// Titles and big numbers.
-pub fn display(px: i32, cleartype: bool) -> HFONT { font_face(ui_face(true), px, 600, cleartype) }
-
-pub fn font_face(name: &str, px: i32, weight: i32, cleartype: bool) -> HFONT {
-    let q = if cleartype { CLEARTYPE_QUALITY } else { ANTIALIASED_QUALITY };
-    let face: Vec<u16> = format!("{name}\0").encode_utf16().collect();
-    unsafe { CreateFontW(-px, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET.0 as u32, OUT_DEFAULT_PRECIS.0 as u32, CLIP_DEFAULT_PRECIS.0 as u32, q.0 as u32, (DEFAULT_PITCH.0 | FF_SWISS.0) as u32, PCWSTR(face.as_ptr())) }
+    let (face, w) = match weight { ..=300 => (windows::core::w!("Outfit Light"), 300), 301..=499 => (windows::core::w!("Outfit"), 400), _ => (windows::core::w!("Outfit Medium"), 500) };
+    // 6: CLEARTYPE_NATURAL_QUALITY, letters spaced as designed.
+    unsafe { CreateFontW(-px, 0, 0, 0, w, 0, 0, 0, DEFAULT_CHARSET.0 as u32, OUT_DEFAULT_PRECIS.0 as u32, CLIP_DEFAULT_PRECIS.0 as u32, 6, (DEFAULT_PITCH.0 | FF_SWISS.0) as u32, face) }
 }
 
 /// Windows' own icon font (Segoe MDL2 Assets, on every Windows 10 and 11): crisp glyphs, nothing to ship.
@@ -285,8 +322,8 @@ mod tests {
         let mut c = Canvas::new(120, 80);
         c.clear(0, 0);
         c.emblem(12., 16., 56., 1.);
-        let f = font(16, 600, false);
-        c.text_alpha("Blue", f, 0xFFFFFF, RECT { left: 70, top: 30, right: 120, bottom: 60 }, DT_LEFT);
+        let f = font(16, 500);
+        c.text("Blue", f, 0xFFFFFF, RECT { left: 70, top: 30, right: 120, bottom: 60 }, DT_LEFT);
         let px = c.px();
         assert!(px[40 * 120 + 40] >> 24 == 255, "body is opaque");
         assert!(px[0] == 0, "outside stays transparent");

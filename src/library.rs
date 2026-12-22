@@ -233,24 +233,51 @@ pub fn url_encode(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
-/// A player's solo queue rank from their Riot ID, through the client (the in-game scoreboard shows the names).
-/// Some(None): found and unranked. None: not found (hidden name, client closed).
-/// One player of the game: solo rank (None: unranked) and, over their last 20 games, (games, wins) on the champion they play now.
+/// One player of the running game, from the Riot ID the scoreboard shows: solo rank (None: unranked) and mastery points on the
+/// champion they play. Answers at once; their results come apart (`form`), as a history takes seconds.
 #[derive(Clone, Debug, Default)]
-pub struct Scout { pub rank: Option<RankLine>, pub on_champ: (u32, u32) }
+pub struct Scout { pub puuid: String, pub rank: Option<RankLine>, pub points: u64 }
 
+/// (games, wins) over a player's last games on Summoner's Rift, then on the champion they play now. The client hides other
+/// players' ranked losses (always 0), so their win rate can only come from these.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Form { pub all: (u32, u32), pub on: (u32, u32) }
+
+/// None: not found (hidden name, client closed).
 pub fn scout(c: &Lcu, riot_id: &str, champ: u32) -> Option<Scout> {
     let (name, tag) = riot_id.split_once('#')?;
     let s = c.get(&format!("/lol-summoner/v1/alias/lookup?gameName={}&tagLine={}", url_encode(name), url_encode(tag)))?;
     let puuid = s["puuid"].as_str()?;
-    let games = parse_games(&c.get(&format!("/lol-match-history/v1/products/lol/{puuid}/matches?begIndex=0&endIndex=19")).unwrap_or_default());
-    let on: Vec<&GameRow> = games.iter().filter(|g| g.champ == champ).collect();
-    let on_champ = (on.len() as u32, on.iter().filter(|g| g.win).count() as u32);
     let r = c.get(&format!("/lol-ranked/v1/ranked-stats/{puuid}")).unwrap_or_default();
     let solo = &r["queueMap"]["RANKED_SOLO_5x5"];
     let tier = solo["tier"].as_str().unwrap_or("");
     let rank = (!tier.is_empty() && tier != "NONE").then(|| RankLine { queue: "Solo/Duo".into(), tier: tier.into(), division: solo["division"].as_str().unwrap_or("").replace("NA", ""), lp: solo["leaguePoints"].as_i64().unwrap_or(0), wins: solo["wins"].as_u64().unwrap_or(0) as u32, losses: solo["losses"].as_u64().unwrap_or(0) as u32 });
-    Some(Scout { rank, on_champ })
+    let m = c.get(&format!("/lol-champion-mastery/v1/{puuid}/champion-mastery")).unwrap_or_default();
+    let points = m.as_array().into_iter().flatten().find(|x| x["championId"].as_u64() == Some(champ as u64)).and_then(|x| x["championPoints"].as_u64()).unwrap_or(0);
+    Some(Scout { puuid: puuid.into(), rank, points })
+}
+
+pub fn form(c: &Lcu, puuid: &str, champ: u32) -> Option<Form> {
+    // One history at a time: asked together, Riot's servers make the ten of them time out.
+    static GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = GATE.lock().unwrap_or_else(|e| e.into_inner());
+    Some(form_of(&parse_games(&c.get(&format!("/lol-match-history/v1/products/lol/{puuid}/matches?begIndex=0&endIndex=49"))?), champ))
+}
+
+fn form_of(games: &[GameRow], champ: u32) -> Form {
+    let count = |f: &dyn Fn(&GameRow) -> bool| { let l: Vec<&GameRow> = games.iter().filter(|g| crate::insights::rift(g) && f(g)).collect(); (l.len() as u32, l.iter().filter(|g| g.win).count() as u32) };
+    Form { all: count(&|_| true), on: count(&|g| g.champ == champ) }
+}
+
+/// How used to their champion a player is, from mastery points (all time) and their last games (None: not read yet).
+pub fn habit(points: u64, recent: Option<u32>) -> &'static str {
+    match (points, recent.unwrap_or(0)) {
+        (p, n) if p >= 100_000 || n >= 15 => "Main",
+        (p, n) if p >= 30_000 || n >= 6 => "Habitué",
+        (p, n) if p >= 6_000 || n >= 2 => "Occasionnel",
+        (0, 0) => "1re fois",
+        _ => "Débute",
+    }
 }
 
 /// A teammate's rank and most played champions, read from the client.
@@ -347,5 +374,12 @@ mod tests {
         let g = parse_games(&h);
         assert_eq!(g.len(), 1);
         assert!(g[0].win && g[0].cs == 210 && g[0].items[0] == 3031 && queue_name(g[0].queue) == "Classée Solo/Duo");
+    }
+    #[test]
+    fn form_counts_the_rift_only_and_habit_reads_points_or_games() {
+        let g = |champ, win, queue| GameRow { champ, win, queue, ..Default::default() };
+        let f = form_of(&[g(222, true, 420), g(222, false, 440), g(1, true, 400), g(222, true, 450)], 222);
+        assert_eq!((f.all, f.on), ((3, 2), (2, 1)));
+        assert_eq!([habit(150_000, None), habit(40_000, Some(0)), habit(500, Some(7)), habit(0, Some(0)), habit(900, None)], ["Main", "Habitué", "Habitué", "1re fois", "Débute"]);
     }
 }

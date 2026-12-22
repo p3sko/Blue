@@ -12,22 +12,26 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 const SHOW_SECS: f32 = 8.;
 const FADE_SECS: f32 = 0.6;
 const MAX_CARDS: usize = 3;
-const PLATE: u32 = 0x16191D;
-const EDGE: u32 = 0x30353C;
-const SNOW: u32 = 0xE8ECEF;
+const PLATE: u32 = 0x0D1218;
+const EDGE: u32 = 0xFFFFFF;
+const SNOW: u32 = 0xF1F4F7;
+const SOFT: u32 = 0xA9B4BF;
+/// How much of the game shows through a plate: enough to feel light, never so much that the text gets lost.
+const PLATE_A: f32 = 0.80;
 
 struct Card { text: String, kind: Kind, icons: Vec<Icon>, born: Instant }
 
 /// `side` 0 right / 1 left, `show_secs` how long a card stays; `scale` already includes the chosen size.
-pub struct Overlay { win: HWND, cards: Vec<Card>, font: HFONT, title: HFONT, scale: f32, base: f32, shown: bool, side: u8, show_secs: f32, strip: HWND, strip_text: Option<String>, board: HWND, board_on: bool, board_rows: Vec<BoardRow>, board_at: Instant }
+pub struct Overlay { win: HWND, cards: Vec<Card>, font: HFONT, title: HFONT, scale: f32, base: f32, shown: bool, side: u8, show_secs: f32, board: HWND, board_on: bool, board_rows: Vec<BoardRow>, board_at: Instant }
 
-/// One player on the Tab board: champion, solo rank (already in words and color), and their games on this champion.
+/// One player on the Tab board: rank and LP, how used to the champion they are, their win rate and the one on this champion
+/// (None: not read yet), each as (games, wins).
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct BoardRow { pub champ: String, pub ally: bool, pub rank: String, pub color: u32, pub extra: String }
+pub struct BoardRow { pub champ: String, pub ally: bool, pub rank: String, pub color: u32, pub habit: String, pub all: Option<(u32, u32)>, pub on: Option<(u32, u32)> }
 
 /// One color per kind of notice: void lilac for objectives, brass for items, ice for advice, ember for power spikes.
 pub fn accent(k: Kind) -> u32 { match k { Kind::Objective => 0xB59BDB, Kind::Item => 0xD9A94E, Kind::Coach => 0x86C8EC, Kind::Spike => 0xE88A4A, Kind::Skill => 0xA9C4D6, Kind::Info => 0x8A949E } }
-fn label(k: Kind) -> &'static str { match k { Kind::Objective => "OBJECTIF", Kind::Item => "OBJETS", Kind::Coach => "REPÈRE", Kind::Spike => "PIC DE PUISSANCE", Kind::Skill => "COMPÉTENCE", Kind::Info => "BLUE" } }
+fn label(k: Kind) -> &'static str { match k { Kind::Objective => "Objectif", Kind::Item => "Objets", Kind::Coach => "Repère", Kind::Spike => "Palier", Kind::Skill => "Compétence", Kind::Info => "Blue" } }
 
 impl Overlay {
     pub fn new(scale: f32) -> Overlay {
@@ -38,10 +42,9 @@ impl Overlay {
             RegisterClassW(&c);
             // Layered + transparent: clicks go to the game; no-activate: the game keeps the keyboard.
             let win = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("BlueOverlay"), w!("Blue"), WS_POPUP, 0, 0, 1, 1, None, None, inst, None).unwrap_or_default();
-            let strip = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("BlueOverlay"), w!("Blue"), WS_POPUP, 0, 0, 1, 1, None, None, inst, None).unwrap_or_default();
             let board = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("BlueOverlay"), w!("Blue"), WS_POPUP, 0, 0, 1, 1, None, None, inst, None).unwrap_or_default();
             let px = |v: f32| (v * scale) as i32;
-            Overlay { win, cards: Vec::new(), font: draw::font(px(15.), 500, false), title: draw::display(px(12.), false), scale, base: scale, shown: false, side: 0, show_secs: SHOW_SECS, strip, strip_text: None, board, board_on: false, board_rows: Vec::new(), board_at: Instant::now() }
+            Overlay { win, cards: Vec::new(), font: draw::font(px(15.), 400), title: draw::font(px(12.), 500), scale, base: scale, shown: false, side: 0, show_secs: SHOW_SECS, board, board_on: false, board_rows: Vec::new(), board_at: Instant::now() }
         }
     }
 
@@ -52,8 +55,8 @@ impl Overlay {
             self.scale = scale;
             let px = |v: f32| (v * scale) as i32;
             unsafe { let _ = DeleteObject(self.font); let _ = DeleteObject(self.title); }
-            self.font = draw::font(px(15.), 500, false);
-            self.title = draw::display(px(12.), false);
+            self.font = draw::font(px(15.), 400);
+            self.title = draw::font(px(12.), 500);
         }
         self.side = side;
         self.show_secs = [5., 7., 12.][time.min(2) as usize];
@@ -65,66 +68,37 @@ impl Overlay {
         if self.cards.len() > MAX_CARDS { self.cards.remove(0); }
     }
 
-    /// The timers strip: one small line ("Drake 12:05 · Nashor 20:00") just above the cards, redrawn only when its text changes.
-    pub fn strip(&mut self, text: Option<String>) {
-        if text == self.strip_text { return; }
-        self.strip_text = text.clone();
-        let Some(text) = text else { unsafe { let _ = ShowWindow(self.strip, SW_HIDE); } return };
-        let s = self.scale;
-        let cv = self.render_strip(&text);
-        let (w, h) = (cv.w, cv.h);
-        unsafe {
-            let mon = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY);
-            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-            let _ = GetMonitorInfoW(mon, &mut mi);
-            let r = mi.rcMonitor;
-            let x = if self.side == 1 { r.left + (16. * s) as i32 } else { r.right - w - (16. * s) as i32 };
-            let pos = POINT { x, y: r.top + (r.bottom - r.top) * 38 / 100 - h - (8. * s) as i32 };
-            let blend = BLENDFUNCTION { BlendOp: 0, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: 1 };
-            let _ = UpdateLayeredWindow(self.strip, None, Some(&pos), Some(&SIZE { cx: w, cy: h }), cv.dc, Some(&POINT::default()), COLORREF(0), Some(&blend), ULW_ALPHA);
-            let _ = ShowWindow(self.strip, SW_SHOWNOACTIVATE);
-            let _ = SetWindowPos(self.strip, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        }
-    }
-
-    pub fn render_strip(&self, text: &str) -> Canvas {
-        let s = self.scale;
-        let probe = Canvas::new(1, 1);
-        let (pad, h) = ((12. * s) as i32, (30. * s) as i32);
-        let w = draw::text_width(probe.dc, text, self.title) + pad * 2 + (14. * s) as i32;
-        let mut cv = Canvas::new(w, h);
-        cv.clear(0, 0);
-        cv.rrect(0., 0., w as f32, h as f32, 8. * s, EDGE, 0.95);
-        cv.rrect(s, s, w as f32 - 2. * s, h as f32 - 2. * s, 7. * s, PLATE, 0.95);
-        cv.circle(pad as f32 + 3. * s, h as f32 / 2., 3.5 * s, accent(Kind::Objective), 1.);
-        cv.text_alpha(text, self.title, SNOW, RECT { left: pad + (12. * s) as i32, top: 0, right: w - pad / 2, bottom: h }, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        cv
-    }
-
     /// The Tab board: allies on the first line, enemies on the second, at the top of the screen above the game's own scoreboard.
     pub fn render_board(&self, rows: &[BoardRow], imgs: &mut Images, version: &str) -> Canvas {
         let s = self.base;
         let px = |v: f32| (v * s) as i32;
-        let (cw, ch, gap, pad) = (px(210.), px(44.), px(8.), px(12.));
-        let w = pad * 2 + px(6.) + 5 * cw + 4 * gap;
+        let (cw, ch, gap, pad) = (px(224.), px(52.), px(6.), px(10.));
+        let w = pad * 2 + px(10.) + 5 * cw + 4 * gap;
         let h = pad * 2 + 2 * ch + gap;
         let mut cv = Canvas::new(w, h);
         cv.clear(0, 0);
-        cv.rrect(0., 0., w as f32, h as f32, 10. * s, EDGE, 0.95);
-        cv.rrect(s, s, w as f32 - 2. * s, h as f32 - 2. * s, 9. * s, PLATE, 0.95);
-        let small = draw::font(px(12.), 400, false);
+        cv.pane(0., 0., w as f32, h as f32, 16. * s, PLATE, PLATE_A, EDGE, 0.16, s);
+        let small = draw::font(px(12.), 400);
+        let right = DRAW_TEXT_FORMAT(DT_RIGHT.0 | DT_SINGLELINE.0);
+        let left = DRAW_TEXT_FORMAT(DT_LEFT.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0);
+        // A win rate is colored only over enough games to mean something.
+        let rate = |(n, w): (u32, u32)| { let p = w as f32 * 100. / n.max(1) as f32; (p, if n < 5 { SNOW } else if p >= 52. { 0x5FD39A } else if p < 48. { 0xFF8A80 } else { SNOW }) };
         for (line, ally) in [(0, true), (1, false)] {
             let y = pad + line * (ch + gap);
             // Team color as a bar on the left: blue for allies, red for enemies.
-            cv.rrect(pad as f32, y as f32 + 6. * s, 3. * s, ch as f32 - 12. * s, 1.5 * s, if ally { 0x5B95F5 } else { 0xEB6158 }, 1.);
+            cv.rrect(pad as f32, y as f32 + 10. * s, 3. * s, ch as f32 - 20. * s, 1.5 * s, if ally { 0x5B95F5 } else { 0xEB6158 }, 1.);
             for (i, r) in rows.iter().filter(|r| r.ally == ally).take(5).enumerate() {
                 let x = pad + px(10.) + i as i32 * (cw + gap);
-                cv.rrect(x as f32, y as f32, cw as f32, ch as f32, 6. * s, 0x20242A, 0.9);
-                let icon = px(32.);
-                if let Some(im) = imgs.get(&Icon::Champ(r.champ.clone()), version, icon) { cv.image(x + px(6.), y + (ch - icon) / 2, im, icon as f32 * 0.2, 1.); }
-                let tx = x + px(46.);
-                cv.text_alpha(&r.rank, self.title, r.color, RECT { left: tx, top: y + px(5.), right: x + cw - px(6.), bottom: y + px(23.) }, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
-                cv.text_alpha(&r.extra, small, 0xA9B3BC, RECT { left: tx, top: y + px(23.), right: x + cw - px(6.), bottom: y + ch - px(3.) }, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+                cv.rrect(x as f32, y as f32, cw as f32, ch as f32, 11. * s, EDGE, 0.05);
+                let icon = px(36.);
+                if let Some(im) = imgs.get(&Icon::Champ(r.champ.clone()), version, icon) { cv.image(x + px(8.), y + (ch - icon) / 2, im, icon as f32 * 0.28, 1.); }
+                let (tx, rx) = (x + px(52.), x + cw - px(10.));
+                let (y1, y2) = (y + px(9.), y + px(28.));
+                let row = |l: i32, t: i32| RECT { left: l, top: t, right: rx, bottom: t + px(16.) };
+                cv.text(&r.rank, self.title, r.color, RECT { right: rx - px(46.), ..row(tx, y1) }, left);
+                cv.text(&r.habit, small, SOFT, RECT { right: rx - px(84.), ..row(tx, y2) }, left);
+                match r.all { Some(a) if a.0 > 0 => { let (p, c) = rate(a); cv.text(&format!("{p:.0} % WR"), self.title, c, row(tx, y1), right); } Some(_) => {} None => cv.text("…", self.title, SOFT, row(tx, y1), right) }
+                if let Some(a) = r.on.filter(|a| a.0 > 0) { let (p, c) = rate(a); cv.text(&format!("{p:.0} % sur {}", a.0), small, c, row(tx, y2), right); }
             }
         }
         unsafe { let _ = DeleteObject(small); }
@@ -147,7 +121,7 @@ impl Overlay {
             let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
             let _ = GetMonitorInfoW(mon, &mut mi);
             let r = mi.rcMonitor;
-            let pos = POINT { x: r.left + (r.right - r.left - cv.w) / 2, y: r.top + (12. * self.base) as i32 };
+            let pos = POINT { x: r.left + (r.right - r.left - cv.w) / 2, y: r.top + (r.bottom - r.top) * 5 / 100 };
             let blend = BLENDFUNCTION { BlendOp: 0, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: 1 };
             let _ = UpdateLayeredWindow(self.board, None, Some(&pos), Some(&SIZE { cx: cv.w, cy: cv.h }), cv.dc, Some(&POINT::default()), COLORREF(0), Some(&blend), ULW_ALPHA);
             if !self.board_on { let _ = ShowWindow(self.board, SW_SHOWNOACTIVATE); self.board_on = true; }
@@ -159,11 +133,11 @@ impl Overlay {
     pub fn render(&self, t: Instant, imgs: &mut Images, version: &str) -> Option<Canvas> {
         if self.cards.is_empty() { return None; }
         let s = self.scale;
-        let (w, pad, icon) = ((340. * s) as i32, (12. * s) as i32, 30. * s);
-        let text_w = w - pad * 3 - icon as i32 - (6. * s) as i32;
+        let (w, pad) = ((320. * s) as i32, (14. * s) as i32);
+        let text_w = w - pad * 2;
         let probe = Canvas::new(1, 1);
         let pic = (26. * s) as i32;
-        let heights: Vec<i32> = self.cards.iter().map(|c| draw::measure(probe.dc, &c.text, self.font, text_w).max(icon as i32) + pad * 2 + (14. * s) as i32 + if c.icons.is_empty() { 0 } else { pic + (8. * s) as i32 }).collect();
+        let heights: Vec<i32> = self.cards.iter().map(|c| draw::measure(probe.dc, &c.text, self.font, text_w)+ pad * 2 + (17. * s) as i32 + if c.icons.is_empty() { 0 } else { pic + (8. * s) as i32 }).collect();
         let gap = (8. * s) as i32;
         let h = heights.iter().sum::<i32>() + gap * (heights.len() as i32 - 1);
         let mut cv = Canvas::new(w, h);
@@ -173,18 +147,16 @@ impl Overlay {
             let age = t.saturating_duration_since(c.born).as_secs_f32();
             let a = (if age < 0.25 { age / 0.25 } else if age > self.show_secs { 1. - (age - self.show_secs) / FADE_SECS } else { 1. }).clamp(0., 1.);
             let (fy, fh) = (y as f32, *ch as f32);
-            // A card like the app's own, readable over any part of the game: near-opaque, a hairline edge, the kind's color as a side bar.
-            cv.rrect(0., fy, w as f32, fh, 10. * s, EDGE, 0.95 * a);
-            cv.rrect(s, fy + s, w as f32 - 2. * s, fh - 2. * s, 9. * s, PLATE, 0.95 * a);
-            cv.rrect(5. * s, fy + 12. * s, 3. * s, fh - 24. * s, 1.5 * s, accent(c.kind), a);
-            cv.emblem(pad as f32 + 2. * s, fy + pad as f32 + 4. * s, icon, a);
-            let tx = pad * 2 + icon as i32 + (6. * s) as i32;
-            let lab = RECT { left: tx, top: y + pad - (2. * s) as i32, right: w - pad, bottom: y + pad + (14. * s) as i32 };
+            // A pane like the app's own, dark enough to read over any part of the game; it only fades, nothing moves.
+            cv.pane(0., fy, w as f32, fh, 14. * s, PLATE, PLATE_A * a, EDGE, 0.16 * a, s);
+            let tx = pad;
+            cv.circle(tx as f32 + 3. * s, fy + pad as f32 + 7. * s, 3. * s, accent(c.kind), a);
+            let lab = RECT { left: tx + (12. * s) as i32, top: y + pad - (s) as i32, right: w - pad, bottom: y + pad + (15. * s) as i32 };
             // Text fades by sinking into the plate's color.
-            cv.text_alpha(label(c.kind), self.title, draw::lerp(PLATE, accent(c.kind), a), lab, DT_LEFT | DT_SINGLELINE);
+            cv.text(label(c.kind), self.title, draw::lerp(PLATE, SOFT, a), lab, DT_LEFT | DT_SINGLELINE);
             let icons_h = if c.icons.is_empty() { 0 } else { pic + (8. * s) as i32 };
-            let body = RECT { left: tx, top: y + pad + (14. * s) as i32, right: w - pad, bottom: y + ch - pad + (4. * s) as i32 - icons_h };
-            cv.text_alpha(&c.text, self.font, draw::lerp(PLATE, SNOW, a), body, DT_LEFT | DT_WORDBREAK);
+            let body = RECT { left: tx, top: y + pad + (17. * s) as i32, right: w - pad, bottom: y + ch - pad + (4. * s) as i32 - icons_h };
+            cv.text(&c.text, self.font, draw::lerp(PLATE, SNOW, a), body, DT_LEFT | DT_WORDBREAK);
             // The champions and items the notice is about, in a row under the text.
             let mut ix = tx;
             for i in &c.icons {

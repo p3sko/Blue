@@ -45,6 +45,8 @@ const WM_TRAY: u32 = 0x8002;
 const TIMER_OVERLAY: usize = 2;
 /// In game only: checks whether Tab is held over the game, for the board.
 const TIMER_BOARD: usize = 3;
+/// On the window: the frames of the tabs rising under the mouse.
+const TIMER_TABS: usize = 4;
 
 struct App {
     shared: Shared,
@@ -72,7 +74,6 @@ fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 }
 
 fn lock(s: &Shared) -> std::sync::MutexGuard<'_, State> { s.lock().unwrap_or_else(|e| e.into_inner()) }
-fn in_game_of(st: &State) -> bool { st.game_time.is_some() }
 
 impl App {
     fn tray(&self, msg: NOTIFY_ICON_MESSAGE) {
@@ -144,7 +145,14 @@ impl App {
                     let (v, key) = (ver.clone(), format!("{id}-{}-lola", pos.to_uppercase()));
                     { let bt = { let st = lock(&self.shared); builds::build_tier(st.settings.build_rank, &st.tier) }; engine::spawn_load(&self.shared, format!("lola-{key}"), move || builds::lolalytics(&id, &pos, &bt, &v), move |st, b| { st.builds.insert(key, b); }) }
                 }
-                panel::Want::Scout(rid, champ) => { let key = rid.clone(); engine::spawn_load(&self.shared, format!("scout-{rid}"), move || lcu::Lcu::connect().and_then(|c| library::scout(&c, &rid, champ)), move |st, r| { st.scout.insert(key, r); }) }
+                panel::Want::Scout(rid, champ) => {
+                    let known = lock(&self.shared).scout.get(&rid).map(|x| x.puuid.clone());
+                    let key = rid.clone();
+                    match known {
+                        None => engine::spawn_load(&self.shared, format!("scout-{rid}"), move || lcu::Lcu::connect().and_then(|c| library::scout(&c, &rid, champ)), move |st, r| { st.scout.insert(key, r); }),
+                        Some(puuid) => engine::spawn_load(&self.shared, format!("form-{rid}"), move || lcu::Lcu::connect().and_then(|c| library::form(&c, &puuid, champ)), move |st, r| { st.form.insert(key, r); }),
+                    }
+                }
                 panel::Want::Arena(key) => { let v = self.version(); engine::spawn_load(&self.shared, format!("arena-{key}"), move || builds::fetch_arena(key, &v), move |st, a| { st.arena.insert(key, a); }) }
                 panel::Want::Timeline(id) => engine::spawn_load(&self.shared, format!("timeline-{id}"), move || lcu::Lcu::connect().and_then(|c| library::timeline(&c, id)), move |st, t| { st.timelines.insert(id, t); }),
                 panel::Want::Patch => { let v = ver.clone(); engine::spawn_load(&self.shared, "patch".into(), move || library::patch_notes(&v), |st, p| { st.patch = Some(p); }) }
@@ -162,30 +170,25 @@ impl App {
             let n = GetClassNameW(GetForegroundWindow(), &mut class);
             String::from_utf16_lossy(&class[..n.max(0) as usize]) == "RiotWindowClass"
         };
-        let (rows, wants) = {
+        let rows = {
             let st = lock(&self.shared);
             let set = &st.settings;
-            if !(held && over_game) || !set.overlay || set.muted || set.streamer { (None, Vec::new()) } else {
-                let mut wants = Vec::new();
-                let rows = st.live.as_ref().zip(st.data.as_ref()).map(|(live, d)| {
-                    let mine = live.my_team().to_string();
+            if !(held && over_game) || !set.overlay || set.muted || set.streamer { None } else {
+                st.live.as_ref().map(|live| {
+                    let mine = live.my_team();
                     live.players.iter().map(|p| {
                         let id = p.names.iter().find(|n| n.contains('#'));
-                        let sc = id.and_then(|i| st.scout.get(i));
-                        if let (Some(i), None, Some(c)) = (id, sc, d.champs.get(&p.champ)) { wants.push(panel::Want::Scout(i.clone(), c.key)); }
+                        let (sc, form) = (id.and_then(|i| st.scout.get(i)), id.and_then(|i| st.form.get(i)));
                         let (rank, color) = match sc.map(|s| &s.rank) {
-                            Some(Some(r)) => (format!("{} {}", panel::tier_fr(&r.tier), r.division), panel::tier_raw(&r.tier)),
+                            Some(Some(r)) => (format!("{} {} · {} LP", panel::tier_fr(&r.tier), r.division, r.lp).replace("  ", " "), panel::tier_raw(&r.tier)),
                             Some(None) => ("Non classé".to_string(), 0x9AA2AC),
                             None => ("…".to_string(), 0x9AA2AC),
                         };
-                        let extra = match sc.map(|s| s.on_champ) { Some((n, w)) if n > 0 => format!("{} · {n}/20 · {:.0} %", d.champ_name(&p.champ), w as f32 * 100. / n as f32), Some(_) => format!("{} · 1re fois", d.champ_name(&p.champ)), None => d.champ_name(&p.champ) };
-                        overlay::BoardRow { champ: p.champ.clone(), ally: p.team == mine, rank, color, extra }
+                        overlay::BoardRow { champ: p.champ.clone(), ally: p.team == mine, rank, color, habit: sc.map(|s| library::habit(s.points, form.map(|f| f.on.0))).unwrap_or_default().into(), all: form.map(|f| f.all), on: form.map(|f| f.on) }
                     }).collect::<Vec<_>>()
-                });
-                (rows, wants)
+                })
             }
         };
-        if !wants.is_empty() { self.load(wants); }
         let v = self.version();
         self.overlay.board(rows.as_deref(), &mut self.imgs, &v);
     }
@@ -198,6 +201,7 @@ impl App {
         let _ = self.voice.send(Say::Volume(s.volume));
         self.overlay.style(s.bubble_side, s.bubble_size, s.bubble_time);
         panel::set_theme(s.theme);
+        unsafe { glass(self.win); }
         if (s.lang == 1) != i18n::english() {
             i18n::set(s.lang);
             // Champion and item names come with the game data, loaded once: they follow at the next start.
@@ -228,7 +232,7 @@ impl App {
                 let startup = {
                     let mut st = lock(&self.shared);
                     let s = &mut st.settings;
-                    let f = [&mut s.voice, &mut s.overlay, &mut s.timers, &mut s.items, &mut s.coaching, &mut s.auto_runes, &mut s.auto_items, &mut s.startup, &mut s.focus, &mut s.auto_spells, &mut s.skills, &mut s.strip, &mut s.streamer];
+                    let f = [&mut s.voice, &mut s.overlay, &mut s.timers, &mut s.items, &mut s.coaching, &mut s.auto_runes, &mut s.auto_items, &mut s.startup, &mut s.focus, &mut s.auto_spells, &mut s.skills, &mut s.streamer];
                     let v = f.into_iter().nth(i).unwrap();
                     *v = !*v;
                     s.startup
@@ -245,7 +249,7 @@ impl App {
             Act::Test => {
                 // The test speaks only if the voice is on: it never overrides the player's choice.
                 let voice_on = { let st = lock(&self.shared); st.settings.voice && !st.settings.muted };
-                let line = if voice_on { "Salut, c'est Blue ! Le Drake apparaît dans une minute." } else { "Voix désactivée : active « Voix » pour l'entendre." };
+                let line = if voice_on { "Salut, c'est Blue ! Drake dans 1 min." } else { "Voix désactivée : active « Voix » pour l'entendre." };
                 if voice_on { let _ = self.voice.send(Say::Line(line.into())); }
                 self.notice(Notice { text: line.into(), kind: Kind::Objective, icons: Vec::new() });
             }
@@ -345,22 +349,20 @@ impl App {
 
     /// The worker has news: new notices, a new status.
     fn wake(&mut self) {
-        let (notices, status, in_game, strip, recap) = {
+        let (notices, status, in_game, recap) = {
             let mut st = lock(&self.shared);
-            let set = &st.settings;
-            // The timers strip: only in game, only if wanted, never while muted.
-            let strip = (in_game_of(&st) && set.strip && set.overlay && !set.muted).then(|| st.timers.iter().map(|(l, at)| {
-                let name = l.trim_start_matches("Le ").trim_start_matches("Les ").trim_start_matches("L'");
-                let now = st.game_time.unwrap_or(0.);
-                if *at > now { format!("{name} {}", timers::clock(*at)) } else { format!("{name} en jeu") }
-            }).chain(st.shop.as_ref().and_then(|(_, a)| {
-                let d = st.data.as_ref()?;
-                if a.finish { Some(format!("Prêt : {}", d.item_name(a.target))) } else { a.buy.first().map(|&i| format!("Achat : {}", d.item_name(i))) }
-            })).collect::<Vec<_>>().join("  ·  ")).filter(|t| !t.is_empty());
-            (st.notices.drain(..).collect::<Vec<_>>(), st.status.clone(), st.game_time.is_some(), strip, st.recap.is_some())
+            (st.notices.drain(..).collect::<Vec<_>>(), st.status.clone(), st.game_time.is_some(), st.recap.is_some())
         };
         for n in notices { self.notice(n); }
-        self.overlay.strip(strip);
+        // The players are looked up from the start of the game, so that Tab has its answers at once: rank first, then results.
+        let wants: Vec<_> = {
+            let st = lock(&self.shared);
+            st.live.as_ref().zip(st.data.as_ref()).filter(|_| !st.settings.streamer).map(|(live, d)| live.players.iter().filter_map(|p| {
+                let id = p.names.iter().find(|n| n.contains('#')).filter(|n| !st.form.contains_key(*n))?;
+                Some(panel::Want::Scout(id.clone(), d.champs.get(&p.champ)?.key))
+            }).collect()).unwrap_or_default()
+        };
+        self.load(wants);
         let phase = if in_game || status.starts_with("Chargement") { "game" } else if status.starts_with("Sélection") { "select" } else if status.starts_with("En attente") { "off" } else { "other" };
         if phase != self.last_phase {
             // The menu comes up by itself for champion select, and gets out of the way when the game loads; Ctrl+Alt+M brings it back.
@@ -497,6 +499,29 @@ unsafe extern "system" fn ctl_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
     if handled { LRESULT(0) } else { DefWindowProcW(h, m, wp, lp) }
 }
 
+/// Asks Windows to blur the desktop behind the window: its acrylic on Windows 11 (22H2 and later), the older blur call before that.
+/// Where neither answers, the window stays opaque.
+unsafe fn glass(win: HWND) {
+    let dark = windows::Win32::Foundation::BOOL::from(panel::dark());
+    let _ = DwmSetWindowAttribute(win, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
+    let whole = windows::Win32::UI::Controls::MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 };
+    let _ = DwmExtendFrameIntoClientArea(win, &whole);
+    let acrylic = DWMSBT_TRANSIENTWINDOW;
+    let mut ok = DwmSetWindowAttribute(win, DWMWA_SYSTEMBACKDROP_TYPE, &acrylic as *const _ as _, 4).is_ok();
+    if !ok {
+        // SetWindowCompositionAttribute is not in the headers: attribute 19, accent 4 (acrylic), an almost clear tint.
+        #[repr(C)] struct Accent { state: u32, flags: u32, tint: u32, anim: u32 }
+        #[repr(C)] struct Data { attr: u32, data: *mut Accent, size: usize }
+        let mut accent = Accent { state: 4, flags: 0, tint: 0x01000000, anim: 0 };
+        let mut data = Data { attr: 19, data: &mut accent, size: std::mem::size_of::<Accent>() };
+        if let Some(f) = GetModuleHandleW(w!("user32.dll")).ok().and_then(|m| windows::Win32::System::LibraryLoader::GetProcAddress(m, windows::core::s!("SetWindowCompositionAttribute"))) {
+            let f: unsafe extern "system" fn(HWND, *mut Data) -> i32 = std::mem::transmute(f);
+            ok = f(win, &mut data) != 0;
+        }
+    }
+    panel::GLASS.store(ok, std::sync::atomic::Ordering::Relaxed);
+}
+
 unsafe extern "system" fn panel_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let xy = || ((lp.0 & 0xFFFF) as i16 as i32, (lp.0 >> 16 & 0xFFFF) as i16 as i32);
     match m {
@@ -504,6 +529,8 @@ unsafe extern "system" fn panel_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
             let mut ps = PAINTSTRUCT::default();
             let dc = BeginPaint(h, &mut ps);
             with_app(|a| {
+                let head = a.panel.header_rect();
+                if ps.rcPaint.bottom <= head.bottom && a.panel.tour.is_none() { let st = lock(&a.shared); a.panel.paint_header(dc, &st); return; }
                 { let st = lock(&a.shared); a.panel.paint(dc, &st, &mut a.imgs); }
                 let wants = std::mem::take(&mut a.panel.wants);
                 a.load(wants);
@@ -521,11 +548,17 @@ unsafe extern "system" fn panel_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
                 }
                 a.panel.mouse = (x, y);
                 let key = a.panel.hover_key(x, y);
-                if key != a.hover { a.hover = key; a.repaint(); }
+                if key != a.hover { a.hover = key; a.repaint(); SetTimer(h, TIMER_TABS, 15, None); }
             });
             LRESULT(0)
         }
-        0x02A3 => { with_app(|a| { a.panel.mouse = (-1, -1); a.hover = (None, None); a.repaint(); }); LRESULT(0) }
+        0x02A3 => { with_app(|a| { a.panel.mouse = (-1, -1); a.hover = (None, None); a.repaint(); SetTimer(h, TIMER_TABS, 15, None); }); LRESULT(0) }
+        WM_TIMER if wp.0 == TIMER_TABS => {
+            with_app(|a| if a.panel.animate() { let r = a.panel.header_rect(); let _ = InvalidateRect(h, Some(&r), false); } else { let _ = KillTimer(h, TIMER_TABS); a.repaint(); });
+            LRESULT(0)
+        }
+        // The blur goes flat when a window is inactive; Blue sits beside the game, so it always counts as active.
+        WM_NCACTIVATE => DefWindowProcW(h, m, WPARAM(1), LPARAM(-1)),
         WM_EXITSIZEMOVE => {
             let mut r = RECT::default();
             let _ = GetWindowRect(h, &mut r);
@@ -544,7 +577,7 @@ unsafe extern "system" fn panel_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
         }
         // Windows switched between light and dark apps: follow it when the setting says so.
         WM_SETTINGCHANGE => {
-            with_app(|a| { panel::set_theme(lock(&a.shared).settings.theme); a.repaint(); });
+            with_app(|a| { panel::set_theme(lock(&a.shared).settings.theme); glass(h); a.repaint(); });
             DefWindowProcW(h, m, wp, lp)
         }
         WM_CHAR => {
@@ -587,6 +620,7 @@ fn dump(out: &std::path::Path) {
     let view = engine::select_view(&data, &cs, builds::BUILD_TIER);
     let live = game::Snapshot::parse(&serde_json::from_str(include_str!("../tests/allgamedata.json")).unwrap()).unwrap();
     let timers = timers::upcoming(&live).iter().filter(|o| o.ours.is_none()).take(3).map(|o| (o.label.clone(), o.at)).collect();
+    panel::GLASS.store(true, std::sync::atomic::Ordering::Relaxed);
     let mut base = State { data: Some(data.clone()), tier: "GOLD".into(), ..Default::default() };
     base.tiers.insert("gold".into(), library::tier_list("gold").expect("tier list"));
     base.details.insert("Jinx".into(), library::champ_detail(&ver, "Jinx").expect("champion detail"));
@@ -620,7 +654,7 @@ fn dump(out: &std::path::Path) {
     let select = State { status: "Sélection des champions".into(), view: Some(view.clone()), undo: Some(None), ..clone_state(&base) };
     let mut ingame = State { status: "En partie · 10:10".into(), view: Some(view), game_time: Some(live.time), timers, live: Some(live), ..clone_state(&base) };
     for (i, p) in ingame.live.clone().map(|l| l.players).unwrap_or_default().iter().enumerate() {
-        if let Some(n) = p.names.iter().find(|n| n.contains('#')) { ingame.scout.insert(n.clone(), library::Scout { rank: (i % 3 != 2).then(|| library::RankLine { queue: "Solo/Duo".into(), tier: if i % 2 == 0 { "GOLD".into() } else { "PLATINUM".into() }, division: "II".into(), ..Default::default() }), on_champ: ((i % 4) as u32 * 2, (i % 4) as u32) }); }
+        if let Some(n) = p.names.iter().find(|n| n.contains('#')) { ingame.scout.insert(n.clone(), library::Scout { rank: (i % 3 != 2).then(|| library::RankLine { queue: "Solo/Duo".into(), tier: if i % 2 == 0 { "GOLD".into() } else { "PLATINUM".into() }, division: "II".into(), ..Default::default() }), points: [150_000, 42_000, 8_000, 0][i % 4], ..Default::default() }); ingame.form.insert(n.clone(), library::Form { all: (50, 21 + i as u32), on: ((i % 4) as u32 * 6, (i % 4) as u32 * 3) }); }
     }
     if let (Some(b), Some(me)) = (base.builds.get(&format!("Jinx-ADC-{bt}")).cloned(), ingame.live.as_ref().and_then(|l| l.my().cloned())) {
         let live = ingame.live.clone().unwrap();
@@ -629,8 +663,8 @@ fn dump(out: &std::path::Path) {
     }
     // A made-up game curve for the charts: 20 samples, 30 s apart.
     ingame.series = (0..20).map(|i| { let t = 30. * (i + 1) as f32; (t, (t * 11.) as u32 + 2500, (t * 10.2) as u32 + 2500 + if i > 12 { 900 } else { 0 }, ((t / 60. - 1.5).max(0.) * 5.6) as u32) }).collect();
-    ingame.recent.push_back(Notice { text: "Beaucoup de soins en face (Soraka, Vladimir). Option anti-soin : Marque du bourreau ou Rappel mortel.".into(), kind: Kind::Item, icons: vec![img::Icon::Champ("Soraka".into()), img::Icon::Item(3123)] });
-    ingame.recent.push_back(Notice { text: "Le Drake apparaît dans une minute.".into(), kind: Kind::Objective, icons: vec![] });
+    ingame.recent.push_back(Notice { text: "Soins en face : Soraka, Vladimir. Anti-soin : Marque du bourreau ou Rappel mortel.".into(), kind: Kind::Item, icons: vec![img::Icon::Champ("Soraka".into()), img::Icon::Item(3123)] });
+    ingame.recent.push_back(Notice { text: "Drake dans 1 min. Drakes : 1 à 2.".into(), kind: Kind::Objective, icons: vec![] });
     let mut idle = State { status: "En attente de League of Legends".into(), update: Some("1.2.0".into()), league_window: Some(0), ..clone_state(&base) };
     // Real Arena data for the champion page (needs the network), and the details of every fake game for matchups and duos.
     if let Some(a) = builds::fetch_arena(222, &ver) { for g in &a.augments { for (aug, _) in &g.1 { img::Icon::Url(aug.icon.clone()).fetch(&ver); } } idle.arena.insert(222, a); }
@@ -698,7 +732,7 @@ fn dump(out: &std::path::Path) {
     let mut o = overlay::Overlay::new(dump_scale());
     let healers = vec![img::Icon::Champ("Soraka".into()), img::Icon::Champ("Vladimir".into()), img::Icon::Item(3123), img::Icon::Item(3033)];
     for i in &healers { i.fetch(&ver); }
-    for (t, k, icons) in [("Le Drake apparaît dans une minute.", Kind::Objective, vec![]), ("Beaucoup de soins en face (Soraka, Vladimir). Option anti-soin : Marque du bourreau ou Rappel mortel.", Kind::Item, healers), ("10 min : 55 sbires (5,5/min), sous le repère de ton rang (6,0).", Kind::Coach, vec![img::Icon::Champ("Jinx".into())])] {
+    for (t, k, icons) in [("Drake dans 1 min. Drakes : 1 à 2.", Kind::Objective, vec![]), ("Soins en face : Soraka, Vladimir. Anti-soin : Marque du bourreau ou Rappel mortel.", Kind::Item, healers), ("10 min : 55 CS, 5,5/min. Repère de ton rang : 6,0.", Kind::Coach, vec![img::Icon::Champ("Jinx".into())])] {
         o.push(Notice { text: t.into(), kind: k, icons });
     }
     if let Some(mut cv) = o.render(std::time::Instant::now() + std::time::Duration::from_secs(1), &mut imgs, &ver) {
@@ -716,7 +750,7 @@ fn dump(out: &std::path::Path) {
     // The Tab board, with the fake game's champions and made-up ranks.
     let champs = ["Garen", "LeeSin", "Ahri", "Jinx", "Thresh", "Aatrox", "Warwick", "Vladimir", "Caitlyn", "Soraka"];
     for c in champs { img::Icon::Champ(c.into()).fetch(&ver); }
-    let board_rows: Vec<overlay::BoardRow> = champs.iter().enumerate().map(|(i, c)| overlay::BoardRow { champ: c.to_string(), ally: i < 5, rank: if i % 3 == 2 { "Non classé".into() } else { format!("{} II", if i % 2 == 0 { "Or" } else { "Platine" }) }, color: if i % 3 == 2 { 0x9AA2AC } else if i % 2 == 0 { panel::tier_raw("GOLD") } else { panel::tier_raw("PLATINUM") }, extra: format!("{c} · {}/20 · 50 %", i % 4 * 2 + 1) }).collect();
+    let board_rows: Vec<overlay::BoardRow> = champs.iter().enumerate().map(|(i, c)| overlay::BoardRow { champ: c.to_string(), ally: i < 5, rank: if i % 3 == 2 { "Non classé".into() } else { format!("{} II · 45 LP", if i % 2 == 0 { "Or" } else { "Platine" }) }, color: if i % 3 == 2 { 0x9AA2AC } else if i % 2 == 0 { panel::tier_raw("GOLD") } else { panel::tier_raw("PLATINUM") }, habit: library::habit([150_000, 42_000, 8_000, 0][i % 4], None).into(), all: (i != 7).then_some((50, 20 + i as u32)), on: Some(((i % 4) as u32 * 6, (i % 4) as u32 * 3 + 1)).filter(|x| x.0 > 0) }).collect();
     let mut board = o.render_board(&board_rows, &mut imgs, &ver);
     let mut bgb = draw::Canvas::new(board.w + 40, board.h + 40);
     bgb.clear(0x3A4A3A, 255);
@@ -727,16 +761,6 @@ fn dump(out: &std::path::Path) {
         if a > 0. { let un = |s: u32| (((p >> s & 255) as f32 / a).min(255.)) as u32; bgb.blend(x + 20, y + 20, un(16) << 16 | un(8) << 8 | un(0), a); }
     } }
     let _ = bgb.save_bmp(&out.join("25-board.bmp"));
-    let mut strip = o.render_strip("Drake 11:40  ·  Héraut 15:00  ·  Nashor 20:00");
-    let mut bg = draw::Canvas::new(strip.w + 40, strip.h + 40);
-    bg.clear(0x3A4A3A, 255);
-    let src = strip.px().to_vec();
-    for y in 0..strip.h { for x in 0..strip.w {
-        let p = src[(y * strip.w + x) as usize];
-        let a = (p >> 24) as f32 / 255.;
-        if a > 0. { let un = |s: u32| (((p >> s & 255) as f32 / a).min(255.)) as u32; bg.blend(x + 20, y + 20, un(16) << 16 | un(8) << 8 | un(0), a); }
-    } }
-    let _ = bg.save_bmp(&out.join("20-strip.bmp"));
 }
 
 /// The parts of a state the dump pages share (State itself is not Clone: it holds the live notice queue).
@@ -798,6 +822,7 @@ fn main() {
         let mut app = App { shared: shared.clone(), cmds, voice: voice.clone(), ctl, win, panel, overlay: overlay::Overlay::new(scale), imgs: img::Images::default(), shown: false, placed: false, hover: (None, None), last_phase: "other", taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")) };
         app.overlay.style(settings.bubble_side, settings.bubble_size, settings.bubble_time);
         panel::set_theme(settings.theme);
+        glass(win);
         app.tray(NIM_ADD);
         APP.with(|a| *a.borrow_mut() = Some(app));
         if std::env::args().any(|a| a == "--welcome") {

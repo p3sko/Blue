@@ -53,10 +53,9 @@ pub fn run() -> bool {
 fn paint(u: &mut Ui, dc: HDC, w: i32, h: i32) {
     let s = u.scale;
     let px = |v: f32| (v * s) as i32;
-    let (title, body, small, bold) = (draw::display(px(22.), true), draw::font(px(14.), 400, true), draw::font(px(13.), 400, true), draw::font(px(14.), 600, true));
+    let (title, body, small, bold) = (draw::font(px(23.), 300), draw::font(px(14.), 400), draw::font(px(13.), 400), draw::font(px(14.), 500));
     let icons = draw::icon_font(px(12.));
     let mut cv = Canvas::new(w, h);
-    cv.max_r = 8. * s;
     cv.clear(0xFFFFFF, 255);
     u.hits.clear();
     cv.emblem(px(32.) as f32, px(32.) as f32, 56. * s, 1.);
@@ -71,12 +70,12 @@ fn paint(u: &mut Ui, dc: HDC, w: i32, h: i32) {
     let sub = match u.step {
         Step::Done => "Blue t'attend près de l'horloge (icône du husky). Il s'ouvre tout seul en sélection des champions.".to_string(),
         Step::Failed => u.error.clone(),
-        _ => "Le compagnon League of Legends : builds, objets à acheter, timers d'objectifs et conseils en partie.".to_string(),
+        _ => "Le compagnon League of Legends : builds, objets à acheter, objectifs et conseils en partie.".to_string(),
     };
     cv.text(&sub, body, MUTED, rect(px(104.), px(66.), w - px(136.), px(44.)), DT_LEFT | DT_WORDBREAK);
     // Close button, top right.
     let close = rect(w - px(44.), px(10.), px(34.), px(30.));
-    cv.text("\u{E8BB}", icons, MUTED, close, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
+    cv.sign(true, (close.left + close.right) as f32 / 2., (close.top + close.bottom) as f32 / 2., 4.5 * s, 1.4 * s, MUTED);
     u.hits.push((close, Hit::Cancel));
     if u.step == Step::Ask {
         let mut y = px(136.);
@@ -104,7 +103,7 @@ fn paint(u: &mut Ui, dc: HDC, w: i32, h: i32) {
         let bw = draw::text_width(cv.dc, p, bold) + px(40.);
         x -= bw;
         let r = rect(x, fy + px(16.), bw, px(36.));
-        cv.rrect(r.left as f32, r.top as f32, bw as f32, 36. * s, 6. * s, ACCENT, 1.);
+        cv.rrect(r.left as f32, r.top as f32, bw as f32, 36. * s, 18. * s, ACCENT, 1.);
         cv.text(p, bold, 0xFFFFFF, r, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
         u.hits.push((r, Hit::Primary));
     }
@@ -113,8 +112,8 @@ fn paint(u: &mut Ui, dc: HDC, w: i32, h: i32) {
         let bw = draw::text_width(cv.dc, t, bold) + px(36.);
         x -= bw + px(10.);
         let r = rect(x, fy + px(16.), bw, px(36.));
-        cv.rrect(r.left as f32, r.top as f32, bw as f32, 36. * s, 6. * s, LINE, 1.);
-        cv.rrect(r.left as f32 + s, r.top as f32 + s, bw as f32 - 2. * s, 34. * s, 5. * s, 0xF6F7F9, 1.);
+        cv.rrect(r.left as f32, r.top as f32, bw as f32, 36. * s, 18. * s, LINE, 1.);
+        cv.rrect(r.left as f32 + s, r.top as f32 + s, bw as f32 - 2. * s, 34. * s, 17. * s, 0xF6F7F9, 1.);
         cv.text(t, bold, INK, r, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
         u.hits.push((r, Hit::Cancel));
     }

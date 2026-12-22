@@ -1,4 +1,4 @@
-//! Blue's window: a sidebar and six pages (game, champions, tier list, items, profile, settings), drawn by the CPU like the rest.
+//! Blue's window: a glass header (search, mark, tabs) over nine pages, drawn by the CPU like the rest. Behind it Windows blurs the desktop.
 use crate::builds::{opgg_tier, Build};
 use crate::data::Data;
 use crate::draw::{self, Canvas};
@@ -21,10 +21,10 @@ pub enum Act { Close, Minimize, Mute, Toggle(usize), VolDown, VolUp, Test, Impor
 #[derive(Clone, Debug, PartialEq)]
 pub enum Want { Tiers(String), Detail(String), Build(String, String, String), Synergy(String, String, String), Profile, Game(u64), Friends, FriendProfile(String), Patch, Mate(String), Lola(String, String), Scout(String, u32), Timeline(u64), Arena(u32) }
 
-pub const TOGGLES: [(&str, &str); 13] = [
+pub const TOGGLES: [(&str, &str); 12] = [
     ("Voix", "Blue lit ses annonces à voix haute. Désactivée, il ne parle jamais."),
     ("Bulles en jeu", "Petites cartes sur le bord droit de l'écran, sans prendre la souris ni le clavier."),
-    ("Timers d'objectifs", "Drake, Larves, Héraut, Nashor : une annonce, une minute avant."),
+    ("Objectifs", "Drake, Larves, Héraut, Nashor : une notification une minute avant, puis l'heure du prochain."),
     ("Conseils d'objets", "Anti-soin, résistances, pénétration : quand tu es mort ou dans un moment calme."),
     ("Repères et pics", "CS à 10 et 20 min, vision des supports, pics de puissance (le tien et celui de ton adversaire)."),
     ("Runes auto", "Importe la page de runes dès que ton champion est verrouillé."),
@@ -33,7 +33,6 @@ pub const TOGGLES: [(&str, &str); 13] = [
     ("Mode focus ranked", "En partie : seulement les objectifs, aucun conseil."),
     ("Sorts auto", "Importe les sorts d'invocateur au verrouillage, Flash sur ta touche."),
     ("Ordre des compétences", "À chaque niveau, la compétence que le build monte (Q, W, E ou R)."),
-    ("Bandeau des timers", "En partie, une petite ligne avec les prochains objectifs, au-dessus des bulles."),
     ("Mode streamer", "Cache les pseudos et les rangs des autres joueurs, et ton pseudo, partout dans Blue."),
 ];
 /// Choices with several values: (setting id for Act::Set, label, values).
@@ -55,12 +54,24 @@ const CATS: [&str; 5] = ["Tous", "Légendaires", "Bottes", "Composants", "Dépar
 
 /// Colors of the window; the player picks one of three dark themes in the settings.
 /// teal is the brand accent (what is active), gold what stands out; line draws the card borders.
-pub struct Theme { accent_bg: u32, bg: u32, side: u32, card: u32, slot: u32, line: u32, ink: u32, muted: u32, teal: u32, gold: u32, off: u32, blue: u32, red: u32, green: u32, button: u32, label: u32, light: bool }
+pub struct Theme { bg: u32, side: u32, card: u32, line: u32, ink: u32, muted: u32, teal: u32, gold: u32, off: u32, blue: u32, red: u32, green: u32, label: u32, light: bool }
 /// Light and dark, both checked for contrast: body text at least 4.5:1 on its card (WCAG AA).
 pub const THEMES: [(&str, Theme); 2] = [
-    ("Clair", Theme { accent_bg: 0xE6EEFC, bg: 0xF3F4F6, side: 0xFFFFFF, card: 0xFFFFFF, slot: 0xEDEFF2, line: 0xE0E3E7, ink: 0x16181C, muted: 0x59616C, teal: 0x1E5BD8, gold: 0x1E5BD8, off: 0x9AA1AB, blue: 0x1E5BD8, red: 0xC23A30, green: 0x157A4B, button: 0xF0F2F5, label: 0x16181C, light: true }),
-    ("Sombre", Theme { accent_bg: 0x1C2B45, bg: 0x111317, side: 0x0C0D10, card: 0x1A1D22, slot: 0x23272D, line: 0x2B3037, ink: 0xECEEF1, muted: 0x9AA2AC, teal: 0x5B95F5, gold: 0x7DBDF2, off: 0x2E333A, blue: 0x5B95F5, red: 0xEB6158, green: 0x45BF84, button: 0x262A31, label: 0xECEEF1, light: false }),
+    ("Clair", Theme { bg: 0xF3F4F6, side: 0xFFFFFF, card: 0xFFFFFF, line: 0xE0E3E7, ink: 0x16181C, muted: 0x59616C, teal: 0x1E5BD8, gold: 0x1E5BD8, off: 0x9AA1AB, blue: 0x1E5BD8, red: 0xC23A30, green: 0x157A4B, label: 0x16181C, light: true }),
+    ("Sombre", Theme { bg: 0x111317, side: 0x0C0D10, card: 0x1A1D22, line: 0x2B3037, ink: 0xECEEF1, muted: 0x9AA2AC, teal: 0x5B95F5, gold: 0x7DBDF2, off: 0x2E333A, blue: 0x5B95F5, red: 0xEB6158, green: 0x45BF84, label: 0xECEEF1, light: false }),
 ];
+/// How strongly each surface tints what is behind it. The window is a pane over the blurred desktop, cards are panes over it.
+const BG_A: [f32; 2] = [0.72, 0.62];
+const CARD_A: [f32; 2] = [0.62, 0.05];
+const EDGE_A: [f32; 2] = [0.09, 0.13];
+const SLOT_A: f32 = 0.07;
+const BUTTON_A: f32 = 0.09;
+const LINE_A: f32 = 0.10;
+/// The accent as a tint, for what is chosen.
+const TINT_A: f32 = 0.20;
+const CARD_R: f32 = 14.;
+/// Whether Windows blurs what is behind the window (main.rs asks for it); without that, the window is opaque.
+pub static GLASS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static THEME: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 /// The setting: 0 follows Windows (light or dark apps), 1 light, 2 dark.
 pub fn set_theme(choice: u8) {
@@ -73,6 +84,9 @@ fn windows_light() -> bool {
     let ok = unsafe { RegGetValueW(HKEY_CURRENT_USER, windows::core::w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"), windows::core::w!("AppsUseLightTheme"), RRF_RT_REG_DWORD, None, Some(&mut v as *mut u32 as _), Some(&mut n)) };
     ok.is_err() || v != 0
 }
+pub fn dark() -> bool { !th().light }
+fn pick(a: [f32; 2]) -> f32 { a[dark() as usize] }
+fn bg_alpha() -> u8 { if GLASS.load(std::sync::atomic::Ordering::Relaxed) { (pick(BG_A) * 255.) as u8 } else { 255 } }
 fn th() -> &'static Theme { &THEMES[THEME.load(std::sync::atomic::Ordering::Relaxed) as usize].1 }
 fn lum(c: u32) -> f32 {
     let f = |v: u32| { let v = v as f32 / 255.; if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) } };
@@ -94,11 +108,11 @@ fn ink_on(fill: u32) -> u32 { if contrast(fill, 0x101214) >= contrast(fill, 0xFF
 pub struct Quiz { q: String, icon: Option<Icon>, options: Vec<(String, Option<Icon>)>, answer: usize, picked: Option<usize> }
 
 #[derive(Clone, Copy)]
-struct Fonts { huge: HFONT, big: HFONT, body: HFONT, bold: HFONT, small: HFONT, tiny: HFONT, icon: HFONT, icon_small: HFONT }
+struct Fonts { huge: HFONT, big: HFONT, body: HFONT, bold: HFONT, small: HFONT, tiny: HFONT, icon: HFONT }
 impl Fonts {
     fn new(scale: f32) -> Fonts {
         let px = |v: f32| (v * scale) as i32;
-        Fonts { huge: draw::display(px(24.), true), big: draw::display(px(18.), true), body: draw::font(px(14.), 400, true), bold: draw::font(px(14.), 600, true), small: draw::font(px(13.), 400, true), tiny: draw::font(px(12.), 600, true), icon: draw::icon_font(px(18.)), icon_small: draw::icon_font(px(12.)) }
+Fonts { huge: draw::font(px(26.), 300), big: draw::font(px(19.), 400), body: draw::font(px(14.5), 400), bold: draw::font(px(14.5), 500), small: draw::font(px(13.), 400), tiny: draw::font(px(12.), 400), icon: draw::icon_font(px(16.)) }
     }
 }
 
@@ -131,6 +145,10 @@ pub struct Panel {
     /// Mouse position in the window (for hover and tooltips), and whether the sidebar shows its labels.
     pub mouse: (i32, i32),
     pub side_open: bool,
+    /// How high each tab stands (0 to 1), where they are, and how many clickable areas belong to the header.
+    lift: [f32; PAGES.len()],
+    tabs: [RECT; PAGES.len()],
+    header_hits: usize,
     /// Keyboard focus: an index into the clickable areas, moved with Tab, used with Enter.
     pub focus: Option<usize>,
     /// The welcome tour's step, shown over the window after install.
@@ -146,17 +164,19 @@ pub struct Panel {
 fn pct(x: f32) -> String { format!("{:.1} %", x * 100.).replace('.', ",") }
 fn thousands(n: u32) -> String {
     let s = n.to_string();
-    s.chars().enumerate().fold(String::new(), |mut o, (i, c)| { if i > 0 && (s.len() - i) % 3 == 0 { o.push('\u{202F}'); } o.push(c); o })
+    s.chars().enumerate().fold(String::new(), |mut o, (i, c)| { if i > 0 && (s.len() - i) % 3 == 0 { o.push('\u{a0}'); } o.push(c); o })
 }
 fn wr_color(w: f32) -> u32 { if w >= 0.505 { th().green } else if w <= 0.495 { th().red } else { th().ink } }
 fn rect(x: i32, y: i32, w: i32, h: i32) -> RECT { RECT { left: x, top: y, right: x + w, bottom: y + h } }
 fn page_index(p: Page) -> usize { PAGES.iter().position(|(x, _)| *x == p).unwrap_or(0) }
+/// Height of the header, tabs included.
+const HEADER: f32 = 108.;
 const L: DRAW_TEXT_FORMAT = DRAW_TEXT_FORMAT(DT_LEFT.0 | DT_SINGLELINE.0 | DT_VCENTER.0 | DT_END_ELLIPSIS.0);
 const C: DRAW_TEXT_FORMAT = DRAW_TEXT_FORMAT(DT_CENTER.0 | DT_SINGLELINE.0 | DT_VCENTER.0 | DT_END_ELLIPSIS.0);
 
 pub fn toggle_value(st: &State, i: usize) -> bool {
     let s = &st.settings;
-    [s.voice, s.overlay, s.timers, s.items, s.coaching, s.auto_runes, s.auto_items, s.startup, s.focus, s.auto_spells, s.skills, s.strip, s.streamer][i]
+    [s.voice, s.overlay, s.timers, s.items, s.coaching, s.auto_runes, s.auto_items, s.startup, s.focus, s.auto_spells, s.skills, s.streamer][i]
 }
 
 pub fn tier_fr(t: &str) -> &'static str {
@@ -207,7 +227,7 @@ fn pic(cv: &mut Canvas, imgs: &mut Images, ver: &str, icon: &Icon, x: i32, y: i3
     match imgs.get(icon, ver, size) {
         // Every picture is a rounded square, portraits included: one shape across the app.
         Some(im) => cv.image(x, y, im, size as f32 * 0.2, alpha),
-        None => cv.rrect(x as f32, y as f32, size as f32, size as f32, size as f32 * 0.2, th().slot, alpha),
+        None => cv.rrect(x as f32, y as f32, size as f32, size as f32, size as f32 * 0.2, th().ink, SLOT_A * alpha),
     }
 }
 
@@ -225,7 +245,7 @@ fn tooltip(d: &Data, icon: &Icon) -> Option<(String, String)> {
 impl Panel {
     pub fn new(scale: f32) -> Panel {
         let f = Fonts::new(scale);
-        Panel { scale, f, hits: Vec::new(), page: Page::Profile, scroll: [0; 9], content_h: 0, vp: RECT::default(), query: String::new(), role: 0, tier_role: 3, rank: None, cat: 0, champ: None, champ_role: None, item: None, wants: Vec::new(), rune_page: 0, share: None, game: None, friend: None, compare: Vec::new(), quiz: None, quiz_score: (0, 0), mouse: (-1, -1), side_open: false, focus: None, tour: None, exporting: false, recap_rect: None,
+        Panel { scale, f, hits: Vec::new(), lift: [0.; PAGES.len()], tabs: [RECT::default(); PAGES.len()], header_hits: 0, page: Page::Profile, scroll: [0; 9], content_h: 0, vp: RECT::default(), query: String::new(), role: 0, tier_role: 3, rank: None, cat: 0, champ: None, champ_role: None, item: None, wants: Vec::new(), rune_page: 0, share: None, game: None, friend: None, compare: Vec::new(), quiz: None, quiz_score: (0, 0), mouse: (-1, -1), side_open: false, focus: None, tour: None, exporting: false, recap_rect: None,
             seed: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(7) | 1 }
     }
     pub fn width(&self) -> i32 { self.px(1020.) }
@@ -241,7 +261,7 @@ impl Panel {
         let tip = if inside { TIP_SINK.with(|t| t.borrow().iter().rposition(|(r, _)| vx >= r.left && vx < r.right && vy >= r.top && vy < r.bottom)) } else { None };
         (hit, tip)
     }
-    pub fn is_header(&self, y: i32) -> bool { y < self.px(56.) }
+    pub fn is_header(&self, y: i32) -> bool { y < self.px(HEADER) }
 
     /// A clickable area in content coordinates, kept only where it shows in the viewport.
     fn hc(&mut self, r: RECT, a: Act) {
@@ -332,17 +352,97 @@ impl Panel {
     }
 
     fn chip(&mut self, cc: &mut Canvas, x: i32, y: i32, text: &str, on: bool, a: Act) -> i32 {
-        // A tab, not a pill: the chosen one is underlined in brass.
-        let w = draw::text_width(cc.dc, text, self.f.small) + self.px(20.);
+        let w = draw::text_width(cc.dc, text, self.f.small) + self.px(24.);
         let h = self.px(28.);
-        cc.text(text, self.f.small, if on { th().ink } else { th().muted }, rect(x, y, w, h - self.px(3.)), C);
-        if on { cc.rrect((x + self.px(8.)) as f32, (y + h - self.px(3.)) as f32, (w - self.px(16.)) as f32, 2. * self.scale, 0., th().teal, 1.); }
+        if on { cc.pane(x as f32, y as f32, w as f32, h as f32, 99., th().teal, TINT_A, th().teal, 0.45, self.scale); }
+        cc.text(text, self.f.small, if on { th().ink } else { th().muted }, rect(x, y, w, h), C);
         self.hc(rect(x, y, w, h), a);
         w
     }
 
+    /// The header: search on the left, the mark in the middle, mute and window signs on the right, then the tabs. Returns where the
+    /// search is and what its areas say when hovered.
+    fn header(&mut self, cv: &mut Canvas, st: &State) -> (RECT, Vec<(RECT, &'static str)>) {
+        let (f, s, w) = (self.f, self.scale, self.width());
+        let (mx, my) = self.mouse;
+        let inside = |r: &RECT| mx >= r.left && mx < r.right && my >= r.top && my < r.bottom;
+        let mut labels = Vec::new();
+        let edge = pick(EDGE_A);
+        let pane = |cv: &mut Canvas, r: &RECT, a: f32| cv.pane(r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32, 99., th().ink, a, th().ink, edge, s);
+        let (top, hh) = (self.px(14.), self.px(30.));
+        let search = rect(self.px(24.), top, self.px(250.), hh);
+        pane(cv, &search, 0.05);
+        let (q, qc) = if self.query.is_empty() { ("Champion, objet, pote…".to_string(), th().muted) } else { (format!("{}|", self.query), th().ink) };
+        cv.text(&q, f.small, qc, RECT { left: search.left + self.px(16.), right: search.right - self.px(14.), ..search }, L);
+        // The mark, small, in the middle.
+        let (size, name_w) = (self.px(20.), draw::text_width(cv.dc, "Blue", f.big));
+        let bx = (w - size - self.px(8.) - name_w) / 2;
+        cv.emblem(bx as f32, (top + (hh - size) / 2) as f32, size as f32, 1.);
+        cv.text("Blue", f.big, th().ink, rect(bx + size + self.px(8.), top, name_w + self.px(4.), hh), L);
+        // Window signs, then the mute switch.
+        for (i, (close, a)) in [(true, Act::Close), (false, Act::Minimize)].into_iter().enumerate() {
+            let r = rect(w - self.px(24.) - hh - i as i32 * (hh + self.px(8.)), top, hh, hh);
+            let on = inside(&r);
+            if on && close { cv.pane(r.left as f32, r.top as f32, hh as f32, hh as f32, 99., th().red, 0.22, th().red, 0.5, s); } else { pane(cv, &r, if on { 0.12 } else { 0.05 }); }
+            cv.sign(close, (r.left + r.right) as f32 / 2., (r.top + r.bottom) as f32 / 2., if close { 3.8 } else { 4.6 } * s, 1.3 * s, if on { th().ink } else { th().muted });
+            self.hits.push((r, a));
+        }
+        let muted = st.settings.muted;
+        let pill = rect(w - self.px(24.) - 2 * hh - self.px(16.) - self.px(74.), top, self.px(74.), hh);
+        pane(cv, &pill, if inside(&pill) { 0.12 } else { 0.05 });
+        cv.circle((pill.left + self.px(17.)) as f32, (top + hh / 2) as f32, 3. * s, if muted { th().muted } else { th().green }, 1.);
+        cv.text(if muted { "Muet" } else { "Actif" }, f.small, if muted { th().muted } else { th().ink }, rect(pill.left + self.px(27.), top, self.px(46.), hh), L);
+        labels.push((pill, if muted { "Muet en jeu : aucune bulle ni voix (Ctrl+Alt+B)" } else { "Actif en jeu : bulles et voix selon tes réglages (Ctrl+Alt+B)" }));
+        self.hits.push((pill, Act::Mute));
+        // Tabs: rounded panes in the middle, spaced to fit; the one under the mouse rises a little.
+        let (ty, th_, gap) = (self.px(58.), self.px(34.), self.px(6.));
+        let names: Vec<i32> = PAGES.iter().map(|(_, n)| draw::text_width(cv.dc, n, f.body)).collect();
+        let room = w - self.px(48.) - gap * (PAGES.len() as i32 - 1) - names.iter().sum::<i32>();
+        let pad = (room / (2 * PAGES.len() as i32)).min(self.px(18.));
+        let mut x = (w - names.iter().map(|n| n + 2 * pad).sum::<i32>() - gap * (PAGES.len() as i32 - 1)) / 2;
+        for (i, (p, name)) in PAGES.into_iter().enumerate() {
+            let r = rect(x, ty, names[i] + 2 * pad, th_);
+            let (on, up) = (self.page == p, self.lift[i]);
+            let (fx, fy, fw, fh) = (x as f32, ty as f32 - 3. * s * up, (names[i] + 2 * pad) as f32, th_ as f32);
+            if up > 0.01 { cv.shadow(fx, fy + 3. * s, fw, fh, 13. * s, 9. * s, if dark() { 0.30 } else { 0.12 } * up); }
+            let (fill, a, ec, ea) = if on { (th().teal, TINT_A + 0.06 * up, th().teal, 0.55) } else { (th().ink, 0.04 + 0.07 * up, th().ink, edge * (0.8 + 0.7 * up)) };
+            cv.pane(fx, fy, fw, fh, 13. * s, fill, a, ec, ea, s);
+            let ink = if on { th().ink } else { draw::lerp(th().muted, th().ink, up) };
+            cv.text(name, f.body, ink, RECT { top: fy.round() as i32, bottom: fy.round() as i32 + th_, ..r }, C);
+            // A dot on Settings when a new version is out, until it is installed.
+            if p == Page::Settings && st.update.is_some() { cv.circle((r.right - self.px(8.)) as f32, fy + 8. * s, 3.5 * s, th().red, 1.); labels.push((r, "Une nouvelle version de Blue est disponible")); }
+            self.tabs[i] = r;
+            self.hits.push((r, Act::Nav(p)));
+            x += r.right - r.left + gap;
+        }
+        (search, labels)
+    }
+
+    /// One step of the tabs' rise toward the mouse. Returns whether any is still moving.
+    pub fn animate(&mut self) -> bool {
+        let (mx, my) = self.mouse;
+        let mut moving = false;
+        for (r, up) in self.tabs.iter().zip(self.lift.iter_mut()) {
+            let goal = (mx >= r.left && mx < r.right && my >= r.top && my < r.bottom) as u8 as f32;
+            if (goal - *up).abs() < 0.02 { *up = goal; } else { *up += (goal - *up) * 0.3; moving = true; }
+        }
+        moving
+    }
+
+    /// The header alone, for the frames of that rise: the pages under it do not change.
+    pub fn paint_header(&mut self, dc: HDC, st: &State) {
+        let (w, h) = (self.width(), self.px(HEADER));
+        let mut cv = Canvas::new(w, h);
+        cv.clear(th().bg, bg_alpha());
+        let hits = std::mem::take(&mut self.hits);
+        self.header(&mut cv, st);
+        self.hits = hits;
+        unsafe { let _ = BitBlt(dc, 0, 0, w, h, cv.dc, 0, 0, SRCCOPY); }
+    }
+    pub fn header_rect(&self) -> RECT { rect(0, 0, self.width(), self.px(HEADER)) }
+
     fn button(&mut self, cc: &mut Canvas, r: RECT, text: &str, a: Act) {
-        self.panel_shape(cc, r, 6., th().button);
+        cc.pane(r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32, 99., th().ink, BUTTON_A, th().ink, pick(EDGE_A), self.scale);
         cc.text(text, self.f.bold, th().ink, r, C);
         self.hc(r, a);
     }
@@ -350,65 +450,22 @@ impl Panel {
     pub fn paint(&mut self, dc: HDC, st: &State, imgs: &mut Images) {
         let s = self.scale;
         let (w, h) = (self.width(), self.height());
-        let f = self.f;
         let mut cv = Canvas::new(w, h);
-        cv.max_r = 8. * s;
-        cv.clear(th().bg, 255);
+        cv.clear(th().bg, bg_alpha());
         self.hits.clear();
         self.wants.clear();
         self.share = None;
         let ver = st.data.as_ref().map(|d| d.version.clone()).unwrap_or_default();
 
-        // Top bar: the mark, the one search, mute, minimize, close; then the page tabs, icon and name.
         TIP_SINK.with(|t| t.borrow_mut().clear());
-        let mut labels: Vec<(RECT, &str)> = Vec::new();
-        let bar = self.px(100.);
-        cv.rrect(0., 0., w as f32, bar as f32, 0., th().side, 1.);
-        cv.rrect(0., (bar - 1) as f32, w as f32, s.max(1.), 0., th().line, 1.);
-        cv.emblem(self.px(18.) as f32, self.px(12.) as f32, 32. * s, 1.);
-        cv.text("Blue", f.big, th().ink, rect(self.px(60.), self.px(12.), self.px(80.), self.px(32.)), L);
-        let search = rect(self.px(200.), self.px(11.), w - self.px(420.), self.px(34.));
-        cv.rrect(search.left as f32, search.top as f32, (search.right - search.left) as f32, self.px(34.) as f32, 17. * s, th().line, 1.);
-        cv.rrect(search.left as f32 + s, search.top as f32 + s, (search.right - search.left) as f32 - 2. * s, self.px(34.) as f32 - 2. * s, 16. * s, th().card, 1.);
-        let (q, qc) = if self.query.is_empty() { ("Champion, objet, pote…".to_string(), th().muted) } else { (format!("{}▏", self.query), th().ink) };
-        cv.text("\u{E721}", f.icon, th().muted, rect(search.left + self.px(12.), search.top, self.px(20.), self.px(34.)), L);
-        cv.text(&q, f.body, qc, RECT { left: search.left + self.px(40.), right: search.right - self.px(12.), ..search }, L);
-        let muted = st.settings.muted;
-        let pill = rect(w - self.px(200.), self.px(11.), self.px(96.), self.px(34.));
-        cv.rrect(pill.left as f32, pill.top as f32, self.px(96.) as f32, self.px(34.) as f32, 17. * s, if muted { th().slot } else { th().accent_bg }, 1.);
-        let mc = if muted { th().muted } else { th().teal };
-        cv.text(if muted { "\u{E74F}" } else { "\u{E767}" }, f.icon_small, mc, rect(pill.left + self.px(18.), pill.top, self.px(16.), self.px(34.)), L);
-        cv.text(if muted { "Muet" } else { "Actif" }, f.bold, mc, rect(pill.left + self.px(40.), pill.top, self.px(50.), self.px(34.)), L);
-        labels.push((pill, if muted { "Muet en jeu : aucune bulle ni voix (Ctrl+Alt+B)" } else { "Actif en jeu : bulles et voix selon tes réglages (Ctrl+Alt+B)" }));
-        self.hits.push((pill, Act::Mute));
-        for (i, (t, a)) in [("\u{E921}", Act::Minimize), ("\u{E8BB}", Act::Close)].into_iter().enumerate() {
-            let r = rect(w - self.px(92.) + i as i32 * self.px(44.), self.px(11.), self.px(36.), self.px(34.));
-            cv.text(t, f.icon_small, th().muted, r, C);
-            self.hits.push((r, a));
-        }
-        let icons = ["\u{E7FC}", "\u{E8F1}", "\u{E8FD}", "\u{E719}", "\u{E77B}", "\u{E716}", "\u{E8A5}", "\u{E897}", "\u{E713}"];
-        let mut x = self.px(10.);
-        let ty = self.px(56.);
-        for ((p, name), glyph) in PAGES.into_iter().zip(icons) {
-            let on = self.page == p;
-            let tw = self.px(30.) + self.px(14.) + draw::text_width(cv.dc, name, f.body);
-            let r = rect(x, ty, tw, bar - ty - 1);
-            let col = if on { th().ink } else { th().muted };
-            cv.text(glyph, f.icon_small, if on { th().teal } else { th().muted }, rect(x + self.px(12.), ty, self.px(16.), r.bottom - ty - self.px(2.)), L);
-            cv.text(name, f.body, col, rect(x + self.px(34.), ty, tw - self.px(34.), r.bottom - ty - self.px(2.)), L);
-            if on { cv.rrect((x + self.px(10.)) as f32, (bar - self.px(3.)) as f32, (tw - self.px(20.)) as f32, 2.5 * s, 1. * s, th().teal, 1.); }
-            // A dot on Settings when a new version is out, until it is installed.
-            if p == Page::Settings && st.update.is_some() { cv.circle((x + tw - self.px(8.)) as f32, (ty + self.px(12.)) as f32, 4. * s, th().red, 1.); labels.push((r, "Une nouvelle version de Blue est disponible")); }
-            self.hits.push((r, Act::Nav(p)));
-            x += tw;
-        }
+        let (search, labels) = self.header(&mut cv, st);
+        self.header_hits = self.hits.len();
 
         // Content, scrolled, clipped to its viewport.
-        self.vp = RECT { left: self.px(24.), top: self.px(116.), right: w - self.px(24.), bottom: h - self.px(12.) };
+        self.vp = RECT { left: self.px(24.), top: self.px(HEADER), right: w - self.px(24.), bottom: h - self.px(14.) };
         let (vw, vh) = (self.vp.right - self.vp.left, self.vp.bottom - self.vp.top);
         let mut cc = Canvas::new(vw, vh);
-        cc.max_r = 8. * s;
-        cc.clear(th().bg, 255);
+        cc.clear(th().bg, bg_alpha());
         let top = -self.scroll[page_index(self.page)];
         self.content_h = match self.page {
             Page::Game => self.game(&mut cc, st, imgs, &ver, top),
@@ -425,7 +482,8 @@ impl Panel {
             // A thin scroll bar, so it is clear there is more below.
             let bar_h = (vh as f32 * vh as f32 / self.content_h as f32).max(30. * s);
             let pos = (-top) as f32 / (self.content_h - vh) as f32 * (vh as f32 - bar_h);
-            cc.rrect((vw - self.px(4.)) as f32, pos, 3. * s, bar_h, 1.5 * s, th().line, 1.);
+            // In the margin, clear of the cards.
+            cv.rrect((self.vp.right + self.px(10.)) as f32, self.vp.top as f32 + pos, 3. * s, bar_h, 1.5 * s, th().ink, 0.22);
         }
         unsafe { let _ = BitBlt(cv.dc, self.vp.left, self.vp.top, vw, vh, cc.dc, 0, 0, SRCCOPY); }
         let (mx, my) = self.mouse;
@@ -433,8 +491,8 @@ impl Panel {
         // Search results, under the search box, everywhere but the two grids it already filters.
         if !self.query.is_empty() && !matches!(self.page, Page::Champions | Page::Items) { self.search_results(&mut cv, st, imgs, &ver, search); }
         // Hover: a light veil on what can be clicked.
-        if let Some(r) = self.hits.iter().rev().find(|(r, _)| inside(r)).map(|h| h.0) {
-            cv.rrect(r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32, 8. * s, th().ink, if th().light { 0.04 } else { 0.06 });
+        if let Some(r) = self.hits.iter().skip(self.header_hits).rev().find(|(r, _)| inside(r)).map(|h| h.0) {
+            cv.rrect(r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32, CARD_R.min((r.bottom - r.top) as f32 / 2. / s) * s, th().ink, 0.05);
         }
         // Tooltips: page names in the folded sidebar, then whatever picture is under the mouse.
         let tip = labels.iter().find(|(r, _)| inside(r)).map(|(_, n)| (n.to_string(), String::new()))
@@ -458,7 +516,6 @@ impl Panel {
     /// A small card near the mouse: a title, and a few lines of description.
     fn tooltip(&self, cv: &mut Canvas, title: &str, body: &str) {
         let f = self.f;
-        let s = self.scale;
         let tw = self.px(300.);
         let body: String = body.lines().take(8).collect::<Vec<_>>().join("\n");
         let bh = if body.is_empty() { 0 } else { draw::measure(cv.dc, &body, f.small, tw - self.px(24.)) + self.px(6.) };
@@ -468,9 +525,7 @@ impl Panel {
         let (mx, my) = self.mouse;
         let x = (mx + self.px(16.)).min(cv.w - w - self.px(8.));
         let y = if my + self.px(20.) + h > cv.h { my - h - self.px(8.) } else { my + self.px(20.) };
-        cv.rrect((x + 2) as f32, (y + 3) as f32, w as f32, h as f32, 10. * s, 0x000000, 0.35);
-        cv.rrect(x as f32, y as f32, w as f32, h as f32, 10. * s, th().side, 0.98);
-        cv.rrect(x as f32, y as f32, w as f32, h as f32, 10. * s, th().line, 0.25);
+        self.popup(cv, rect(x, y, w, h), 12.);
         cv.text(title, f.bold, th().ink, rect(x + self.px(12.), y + self.px(8.), w - self.px(24.), self.px(20.)), L);
         if !body.is_empty() { cv.text(&body, f.small, th().muted, RECT { left: x + self.px(12.), top: y + self.px(32.), right: x + w - self.px(12.), bottom: y + h - self.px(4.) }, DT_LEFT | DT_WORDBREAK); }
     }
@@ -492,8 +547,7 @@ impl Panel {
         let rh = self.px(44.);
         let h = self.px(12.) + rows.len().max(1) as i32 * rh;
         let (x, y, w) = (under.left, under.bottom + self.px(6.), under.right - under.left);
-        cv.rrect((x + 2) as f32, (y + 4) as f32, w as f32, h as f32, 12. * s, 0x000000, 0.35);
-        cv.rrect(x as f32, y as f32, w as f32, h as f32, 12. * s, th().card, 1.);
+        self.popup(cv, rect(x, y, w, h), 14.);
         if rows.is_empty() { cv.text("Rien ne correspond.", f.small, th().muted, rect(x + self.px(16.), y + self.px(6.), w, rh), L); }
         let mut ry = y + self.px(6.);
         for (icon, name, kind, act) in rows {
@@ -514,7 +568,7 @@ impl Panel {
         self.hits.push((rect(0, 0, w, h), Act::Tour(step)));
         let (cw, ch) = (self.px(500.), self.px(250.));
         let r = rect((w - cw) / 2, (h - ch) / 2, cw, ch);
-        self.panel_shape(cv, r, 12., th().card);
+        self.popup(cv, r, 18.);
         let (title, body) = TOUR[step as usize];
         cv.emblem((r.left + self.px(28.)) as f32, (r.top + self.px(28.)) as f32, 40. * s, 1.);
         cv.text(title, f.big, th().ink, rect(r.left + self.px(84.), r.top + self.px(34.), cw - self.px(110.), self.px(28.)), L);
@@ -522,7 +576,7 @@ impl Panel {
         for i in 0..TOUR.len() { cv.circle((r.left + self.px(34.) + i as i32 * self.px(14.)) as f32, (r.bottom - self.px(36.)) as f32, 3.5 * s, if i == step as usize { th().teal } else { th().line }, 1.); }
         let last = step as usize + 1 == TOUR.len();
         let next = rect(r.right - self.px(28.) - self.px(130.), r.bottom - self.px(54.), self.px(130.), self.px(36.));
-        cv.rrect(next.left as f32, next.top as f32, self.px(130.) as f32, self.px(36.) as f32, 6. * s, th().teal, 1.);
+        cv.rrect(next.left as f32, next.top as f32, self.px(130.) as f32, self.px(36.) as f32, 99., th().teal, 1.);
         cv.text(if last { "C'est parti" } else { "Suivant" }, f.bold, ink_on(th().teal), next, C);
         self.hits.push((next, Act::Tour(step + 1)));
         if !last {
@@ -532,23 +586,21 @@ impl Panel {
         }
     }
 
-    /// A section title, with an icon that says what the section is about.
-    fn head(&self, cc: &mut Canvas, title: &str, r: RECT) {
-        let t = title.to_lowercase();
-        let has = |w: &[&str]| w.iter().any(|x| t.contains(x));
-        let glyph = if has(&["heure"]) { "\u{E823}" } else if has(&["rôle"]) { "\u{E716}" } else if has(&["stats", "série", "courbe", "victoires", "écart", "or des", "cs", "kda", "valeur"]) { "\u{E9D2}" } else if has(&["boutique", "objet"]) { "\u{E7BF}" } else if has(&["conseil"]) { "\u{E82F}" }
-            else if has(&["allié", "duo", "équipe", "compo", "potes"]) { "\u{E716}" } else if has(&["compétence"]) { "\u{E945}" }
-            else if has(&["toi contre", "progrès", "détail", "comparaison"]) { "\u{E9D9}" } else if has(&["champion", "pool"]) { "\u{E8F1}" } else { "\u{E7C3}" };
-        cc.text(glyph, self.f.icon_small, th().teal, rect(r.left, r.top, self.px(16.), r.bottom - r.top), L);
-        cc.text(title, self.f.bold, th().label, RECT { left: r.left + self.px(22.), ..r }, L);
-    }
+    /// A section title.
+    fn head(&self, cc: &mut Canvas, title: &str, r: RECT) { cc.text(title, self.f.bold, th().label, r, L); }
 
-    fn card_bg(&self, cc: &mut Canvas, r: RECT) { self.panel_shape(cc, r, 8., th().card); }
-    /// A card: rounded corners and a hairline border, as Windows 11 draws its own.
-    fn panel_shape(&self, cc: &mut Canvas, r: RECT, radius: f32, fill: u32) {
-        let (x, y, w, h, k) = (r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32, self.scale);
-        cc.rrect(x, y, w, h, radius * k, th().line, 1.);
-        cc.rrect(x + k, y + k, w - 2. * k, h - 2. * k, (radius - 1.) * k, fill, 1.);
+    /// A card: a lighter pane over the window's glass.
+    fn card_bg(&self, cc: &mut Canvas, r: RECT) { self.tinted_card(cc, r, th().card, pick(CARD_A)); }
+    fn tinted_card(&self, cc: &mut Canvas, r: RECT, fill: u32, a: f32) {
+        // On the dark theme a pane is lit rather than filled: white at a few percent.
+        let fill = if fill == th().card && dark() { 0xFFFFFF } else { fill };
+        cc.pane(r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32, CARD_R * self.scale, fill, a, th().ink, pick(EDGE_A), self.scale);
+    }
+    /// What floats over the page (tooltip, search results, tour): nearly opaque, with a soft shadow.
+    fn popup(&self, cv: &mut Canvas, r: RECT, radius: f32) {
+        let (x, y, w, h, s) = (r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32, self.scale);
+        cv.shadow(x, y + 4. * s, w, h, radius * s, 18. * s, if dark() { 0.35 } else { 0.14 });
+        cv.pane(x, y, w, h, radius * s, th().card, 0.97, th().ink, pick(EDGE_A) * 1.4, s);
     }
 
     // ---------- Game page ----------
@@ -590,7 +642,7 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
         // With the client open: the player's numbers, mains and friends; without it, what this page is for.
         match (&st.profile, st.data.clone()) {
             (Some(p), Some(d)) if !p.games.is_empty() || !p.mastery.is_empty() => {
-                cc.text("En attente d'une partie", f.big, th().gold, rect(0, top, cc.w, self.px(26.)), L);
+                cc.text("En attente d'une partie", f.big, th().ink, rect(0, top, cc.w, self.px(26.)), L);
                 cc.text("Tout s'affiche ici dès la sélection des champions.", f.small, th().muted, RECT { left: 0, top, right: cc.w - self.px(8.), bottom: top + self.px(26.) }, DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
                 return self.home(cc, st, &d, p, imgs, ver, top + self.px(38.));
             }
@@ -599,7 +651,7 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
         }
         let r = rect(0, top, cc.w, self.px(150.));
         self.card_bg(cc, r);
-        cc.text("En attente d'une partie", f.big, th().gold, rect(self.px(20.), top + self.px(18.), cc.w, self.px(26.)), L);
+        cc.text("En attente d'une partie", f.big, th().ink, rect(self.px(20.), top + self.px(18.), cc.w, self.px(26.)), L);
         cc.text("Lance une partie : en sélection des champions, Blue affiche ici runes, sorts, build et matchups pour ton champion, ton rôle et ton rang. En jeu, Ctrl+Alt+M ouvre le tableau des 10 joueurs en direct.\nEn attendant : explore les champions, la tier list et les objets dans les onglets du haut.", f.body, th().muted, RECT { left: self.px(20.), top: top + self.px(52.), right: cc.w - self.px(20.), bottom: top + self.px(150.) }, DT_LEFT | DT_WORDBREAK);
         top + self.px(160.)
     }
@@ -706,10 +758,10 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
         const SOFT: u32 = 0xC3CAD3;
         let (green, red, blue) = (0x4FD08F, 0xFF7A70, 0x6BA3FF);
         let (x, w, h) = (r.left, r.right - r.left, r.bottom - r.top);
-        let art = imgs.get(&Icon::Loading(c.id.clone()), ver, w).map(|im| cc.image(x, r.top, im, 8. * s, 1.)).is_some();
-        if !art { cc.rrect(x as f32, r.top as f32, w as f32, h as f32, 8. * s, 0x1A1D22, 1.); }
+        let art = imgs.get(&Icon::Loading(c.id.clone()), ver, w).map(|im| cc.image(x, r.top, im, CARD_R * s, 1.)).is_some();
+        if !art { cc.rrect(x as f32, r.top as f32, w as f32, h as f32, CARD_R * s, 0x1A1D22, 1.); }
         // The fade, row by row, following the rounded bottom corners.
-        let (fade, rad) = (h * 3 / 4, 8. * s);
+        let (fade, rad) = (h * 3 / 4, CARD_R * s);
         for k in 0..fade {
             let low = (rad - (fade - k) as f32 + 0.5).max(0.);
             let inset = rad - (rad * rad - low * low).max(0.).sqrt();
@@ -760,13 +812,13 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
         let s = self.scale;
         let d = st.data.clone();
         let mut y = top;
-        cc.text(&format!("Partie en cours · {}", clock(live.time)), f.big, th().gold, rect(0, y, cc.w, self.px(26.)), L);
+        cc.text(&format!("Partie en cours · {}", clock(live.time)), f.big, th().ink, rect(0, y, cc.w, self.px(26.)), L);
         let mut cx = self.px(260.);
         for (label, at) in &st.timers {
             let name = label.trim_start_matches("Le ").trim_start_matches("Les ");
             let t = if *at > live.time { format!("{name} {}", clock(*at)) } else { format!("{name} · en jeu") };
             let tw = draw::text_width(cc.dc, &t, f.small) + self.px(18.);
-            cc.rrect(cx as f32, (y + self.px(1.)) as f32, tw as f32, self.px(24.) as f32, 12. * s, th().slot, 1.);
+            cc.rrect(cx as f32, (y + self.px(1.)) as f32, tw as f32, self.px(24.) as f32, 12. * s, th().ink, SLOT_A);
             cc.text(&t, f.small, th().ink, rect(cx, y + self.px(1.), tw, self.px(24.)), C);
             cx += tw + self.px(6.);
         }
@@ -782,7 +834,7 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
             for (label, you, bench) in items {
                 let t = format!("{label} {} · repère {}", fmt(you), fmt(bench));
                 let tw = draw::text_width(cc.dc, &t, f.small) + self.px(18.);
-                cc.rrect(bx as f32, y as f32, tw as f32, self.px(22.) as f32, 11. * s, th().card, 1.);
+                cc.rrect(bx as f32, y as f32, tw as f32, self.px(22.) as f32, 11. * s, th().ink, SLOT_A);
                 cc.text(&t, f.small, if you >= bench { th().green } else { th().red }, rect(bx, y, tw, self.px(22.)), C);
                 bx += tw + self.px(6.);
             }
@@ -808,7 +860,7 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
             team.sort_by_key(order);
             for p in team {
                 let me = live.my().map(|m| m.names == p.names).unwrap_or(false);
-                if me { cc.rrect((x0 + self.px(6.)) as f32, ry as f32, (col - self.px(12.)) as f32, self.px(50.) as f32, 10. * s, th().accent_bg, 1.); }
+                if me { cc.rrect((x0 + self.px(6.)) as f32, ry as f32, (col - self.px(12.)) as f32, self.px(50.) as f32, 10. * s, th().teal, TINT_A); }
                 let a = if p.dead { 0.35 } else { 1. };
                 let face = self.px(40.);
                 let fx = x0 + self.px(14.);
@@ -825,14 +877,13 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
                     let (txt, rcol, champ_line) = match st.scout.get(id) {
                         Some(sc) => {
                             let (t, c) = match &sc.rank { Some(r) => (format!("{} {}", tier_fr(&r.tier), r.division), tier_color(&r.tier)), None => ("Non classé".to_string(), th().muted) };
-                            let (n, w) = sc.on_champ;
-                            (t, c, if n > 0 { format!(" · {n}/20 · {:.0} %", w as f32 * 100. / n as f32) } else { " · 1re fois".to_string() })
+                            (t, c, format!(" · {}", crate::i18n::tr(crate::library::habit(sc.points, st.form.get(id).map(|f| f.on.0)))))
                         }
                         None => { if let Some(c) = d.as_ref().and_then(|d| d.champs.get(&p.champ)) { self.wants.push(Want::Scout(id.clone(), c.key)); } (String::new(), th().muted, String::new()) }
                     };
                     if !txt.is_empty() {
-                        cc.text(&txt, f.tiny, rcol, rect(tx + nw + self.px(8.), ry + self.px(5.), self.px(90.), self.px(20.)), L);
-                        // Their games on this champion, as a tooltip-free hint after the rank.
+                        cc.text(&txt, f.tiny, rcol, rect(tx + nw + self.px(8.), ry + self.px(5.), self.px(120.), self.px(20.)), L);
+                        // How used to this champion they are; LP and win rates are on the Tab board, which has the room.
                         let tw = draw::text_width(cc.dc, &txt, f.tiny);
                         let cx = tx + nw + self.px(8.) + tw;
                         let limit = x0 + col - self.px(14.) - 7 * self.px(29.) - self.px(6.);
@@ -846,7 +897,7 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
                 for k in 0..7 {
                     match p.items.get(k) {
                         Some(&id) => pic(cc, imgs, ver, &Icon::Item(id), ix, ry + self.px(12.), slot, 5. * s, 1.),
-                        None => cc.rrect(ix as f32, (ry + self.px(12.)) as f32, slot as f32, slot as f32, 5. * s, th().slot, 1.),
+                        None => cc.rrect(ix as f32, (ry + self.px(12.)) as f32, slot as f32, slot as f32, 5. * s, th().ink, SLOT_A),
                     }
                     ix += slot + self.px(3.);
                 }
@@ -1003,7 +1054,7 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
                     let mut dx = c1 - self.px(12.) - b.rune_pages.len() as i32 * self.px(26.);
                     for k in 0..b.rune_pages.len() {
                         let on = k == page;
-                        cc.circle((dx + self.px(11.)) as f32, (ry + size / 2) as f32, 11. * s, if on { th().teal } else { th().button }, 1.);
+                        cc.circle((dx + self.px(11.)) as f32, (ry + size / 2) as f32, 11. * s, if on { th().teal } else { th().ink }, if on { 1. } else { BUTTON_A });
                         cc.text(&(k + 1).to_string(), f.tiny, if on { th().side } else { th().ink }, rect(dx, ry + size / 2 - self.px(11.), self.px(22.), self.px(22.)), C);
                         self.hc(rect(dx, ry + size / 2 - self.px(11.), self.px(22.), self.px(22.)), Act::RunePage(k));
                         dx += self.px(26.);
@@ -1021,7 +1072,7 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
                 let mut ix = self.px(12.) + lw;
                 for (k, key) in b.max_order.iter().enumerate() {
                     if k > 0 { cc.text("›", f.small, th().muted, rect(ix, ry, self.px(10.), hh), C); ix += self.px(10.); }
-                    cc.rrect(ix as f32, ry as f32, hh as f32, hh as f32, 6. * s, th().button, 1.);
+                    cc.rrect(ix as f32, ry as f32, hh as f32, hh as f32, 6. * s, th().ink, BUTTON_A);
                     cc.text(key, f.bold, th().ink, rect(ix, ry, hh, hh), C);
                     ix += hh + self.px(4.);
                 }
@@ -1199,7 +1250,7 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
             let mut ix = x + self.px(16.) + lw;
             for (i, k) in b.max_order.iter().enumerate() {
                 if i > 0 { cc.text("›", f.bold, th().muted, rect(ix, ry, self.px(14.), hh), C); ix += self.px(14.); }
-                cc.rrect(ix as f32, ry as f32, hh as f32, hh as f32, 7. * s, th().button, 1.);
+                cc.rrect(ix as f32, ry as f32, hh as f32, hh as f32, 7. * s, th().ink, BUTTON_A);
                 cc.text(k, f.bold, th().ink, rect(ix, ry, hh, hh), C);
                 ix += hh + self.px(5.);
             }
@@ -1284,7 +1335,7 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
         // Favorite toggle, under the role chips.
         let is_fav = st.settings.favorites.contains(&c.id);
         let fr = rect(cc.w - self.px(196.), y + self.px(70.), self.px(180.), self.px(32.));
-        cc.rrect(fr.left as f32, fr.top as f32, self.px(180.) as f32, self.px(32.) as f32, 8. * s, if is_fav { th().accent_bg } else { th().button }, 1.);
+        cc.rrect(fr.left as f32, fr.top as f32, self.px(180.) as f32, self.px(32.) as f32, 99., if is_fav { th().teal } else { th().ink }, if is_fav { TINT_A } else { BUTTON_A });
         cc.text(if is_fav { "★  Dans tes favoris" } else { "☆  Ajouter aux favoris" }, f.bold, if is_fav { th().gold } else { th().ink }, fr, C);
         self.hc(fr, Act::Fav(c.key));
         // Role chips for this champion, on the right of the header.
@@ -1333,17 +1384,17 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
                 ry = self.build_block(cc, d, b, 0, imgs, ver, rx0, ry, rw) + self.px(12.);
                 // The second source, side by side: same core build or not, and its win rate.
                 if let Some(l) = &lola {
-                    let lh = self.px(56.);
+                    let lh = self.px(64.);
                     self.card_bg(cc, rect(rx0, ry, rw, lh));
-                    self.head(cc, "Lolalytics", rect(rx0 + self.px(16.), ry + self.px(8.), rw, self.px(15.)));
+                    self.head(cc, "Lolalytics", rect(rx0 + self.px(16.), ry + self.px(8.), rw, self.px(18.)));
                     let mut ix = rx0 + self.px(16.);
                     for (k, &it) in l.core.iter().enumerate() {
-                        if k > 0 { cc.text("›", f.small, th().muted, rect(ix, ry + self.px(24.), self.px(10.), self.px(24.)), C); ix += self.px(10.); }
-                        pic(cc, imgs, ver, &Icon::Item(it), ix, ry + self.px(24.), self.px(24.), 5. * s, 1.);
+                        if k > 0 { cc.text("›", f.small, th().muted, rect(ix, ry + self.px(32.), self.px(10.), self.px(24.)), C); ix += self.px(10.); }
+                        pic(cc, imgs, ver, &Icon::Item(it), ix, ry + self.px(32.), self.px(24.), 5. * s, 1.);
                         ix += self.px(28.);
                     }
                     let same = if l.core == b.core { "même build qu'OP.GG" } else { "build différent d'OP.GG" };
-                    cc.text(&format!("{} · {same}", pct(l.win_rate)), f.small, th().muted, rect(ix + self.px(8.), ry + self.px(24.), rx0 + rw - ix - self.px(20.), self.px(24.)), L);
+                    cc.text(&format!("{} · {same}", pct(l.win_rate)), f.small, th().muted, rect(ix + self.px(8.), ry + self.px(32.), rx0 + rw - ix - self.px(20.), self.px(24.)), L);
                     ry += lh + self.px(12.);
                 }
                 self.share = Some(crate::draft::share_text(d, &c.name, role_label(&role), RANKS[self.rank_index(st)].0, b));
@@ -1437,7 +1488,7 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
         let rh = self.px(46.);
         for (n, r) in rows.iter().enumerate() {
             if y + rh >= 0 && y <= cc.h {
-                if n % 2 == 0 { cc.rrect(0., y as f32, cc.w as f32, rh as f32, 8. * s, th().card, 1.); }
+                if n % 2 == 0 { cc.rrect(0., y as f32, cc.w as f32, rh as f32, 8. * s, th().card, pick(CARD_A)); }
                 cc.text(&(n + 1).to_string(), f.bold, th().muted, rect(cols[0] + self.px(8.), y, self.px(36.), rh), L);
                 let (lab, col) = tier_badge(r.tier);
                 cc.rrect((cols[1] + self.px(6.)) as f32, (y + self.px(11.)) as f32, self.px(34.) as f32, self.px(24.) as f32, 6. * s, col, 1.);
@@ -1503,7 +1554,7 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
         for (i, (id, it)) in list.iter().enumerate() {
             let (gx, gy) = ((i as i32 % cols) * cell_w, y0 + (i as i32 / cols) * cell_h);
             if gy + cell_h < 0 || gy > cc.h { continue; }
-            if Some(*id) == sel { cc.rrect((gx + self.px(2.)) as f32, (gy - self.px(4.)) as f32, (cell_w - self.px(4.)) as f32, (cell_h - self.px(2.)) as f32, 10. * s, th().accent_bg, 1.); }
+            if Some(*id) == sel { cc.rrect((gx + self.px(2.)) as f32, (gy - self.px(4.)) as f32, (cell_w - self.px(4.)) as f32, (cell_h - self.px(2.)) as f32, 10. * s, th().teal, TINT_A); }
             pic(cc, imgs, ver, &Icon::Item(*id), gx + (cell_w - icon) / 2, gy, icon, 8. * s, 1.);
             cc.text(&thousands(it.gold), f.bold, th().label, rect(gx, gy + icon + self.px(3.), cell_w, self.px(16.)), C);
             self.hc(rect(gx, gy, cell_w, cell_h), Act::Item(*id));
@@ -1526,7 +1577,7 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
             cc.text(&format!("{} po", thousands(it.gold)), f.bold, th().gold, rect(dx + self.px(88.), dy + self.px(56.), self.px(120.), self.px(20.)), L);
             let cmp = rect(dx + side - self.px(112.), dy + self.px(52.), self.px(96.), self.px(28.));
             let picked = self.compare.contains(&id);
-            cc.rrect(cmp.left as f32, cmp.top as f32, self.px(96.) as f32, self.px(28.) as f32, 7. * s, if picked { th().accent_bg } else { th().button }, 1.);
+            cc.rrect(cmp.left as f32, cmp.top as f32, self.px(96.) as f32, self.px(28.) as f32, 99., if picked { th().teal } else { th().ink }, if picked { TINT_A } else { BUTTON_A });
             cc.text(if picked { "Comparé" } else { "Comparer" }, f.small, if picked { th().teal } else { th().ink }, cmp, C);
             self.hc(cmp, Act::Compare(id));
             let mut yy = dy + self.px(96.);
@@ -1591,7 +1642,9 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
             if r.tier.is_empty() { cc.text("Non classé", f.bold, sub_col, rect(rx, ry + self.px(18.), rw, self.px(22.)), L); } else {
                 cc.text(&format!("{} {} · {} LP", tier_fr(&r.tier), r.division, r.lp), f.bold, if banner { tier_raw(&r.tier) } else { tier_color(&r.tier) }, rect(rx, ry + self.px(18.), rw, self.px(22.)), L);
                 let games = r.wins + r.losses;
-                cc.text(&format!("{} V / {} D · {}", r.wins, r.losses, if games > 0 { pct(r.wins as f32 / games as f32) } else { "-".into() }), f.small, name_col, rect(rx, ry + self.px(42.), rw, self.px(18.)), L);
+                // The client hides other players' losses: no win rate from a zero that is not one.
+                let line = if !own && r.losses == 0 { format!("{} V", r.wins) } else { format!("{} V / {} D · {}", r.wins, r.losses, if games > 0 { pct(r.wins as f32 / games as f32) } else { "-".into() }) };
+                cc.text(&line, f.small, name_col, rect(rx, ry + self.px(42.), rw, self.px(18.)), L);
             }
             rx += rw;
         }
@@ -1647,7 +1700,7 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
             cc.text(&format!("{:.1}", you).replace('.', ","), f.bold, if better { th().green } else { th().red }, rect(self.px(118.), ry, self.px(60.), self.px(20.)), L);
             let bw = (half - self.px(260.)) as f32;
             let ratio = if higher { you / bench.max(0.01) } else { bench / you.max(0.01) };
-            cc.rrect(self.px(176.) as f32, (ry + self.px(7.)) as f32, bw, 6. * s, 3. * s, th().line, 1.);
+            cc.rrect(self.px(176.) as f32, (ry + self.px(7.)) as f32, bw, 6. * s, 3. * s, th().ink, LINE_A);
             cc.rrect(self.px(176.) as f32, (ry + self.px(7.)) as f32, bw * (ratio / 1.5).clamp(0.05, 1.), 6. * s, 3. * s, if better { th().green } else { th().red }, 1.);
             cc.text(&format!("repère {:.1}", bench).replace('.', ","), f.small, th().muted, rect(half - self.px(80.), ry, self.px(76.), self.px(20.)), L);
             ry += self.px(28.);
@@ -1711,7 +1764,7 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
             let ry = y + self.px(40.) + i as i32 * self.px(24.);
             cc.text(r, f.small, th().ink, rect(self.px(14.), ry, self.px(70.), self.px(20.)), L);
             let bw = (third - self.px(190.)) as f32;
-            cc.rrect(self.px(84.) as f32, (ry + self.px(7.)) as f32, bw, 6. * s, 3. * s, th().slot, 1.);
+            cc.rrect(self.px(84.) as f32, (ry + self.px(7.)) as f32, bw, 6. * s, 3. * s, th().ink, SLOT_A);
             cc.rrect(self.px(84.) as f32, (ry + self.px(7.)) as f32, bw * *n as f32 / total, 6. * s, 3. * s, th().teal, 1.);
             cc.text(&format!("{n} · {:.0} %", *w as f32 * 100. / *n as f32), f.small, th().muted, rect(self.px(84.) + bw as i32 + self.px(8.), ry, self.px(90.), self.px(20.)), L);
         }
@@ -1763,7 +1816,7 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
             if let Some(c) = d.champ_by_key(*key) { pic(cc, imgs, ver, &Icon::Champ(c.id.clone()), wx + self.px(14.), ry, self.px(20.), 10. * s, 1.); }
             let bx = wx + self.px(42.);
             let bw = (third - self.px(110.)) as f32;
-            cc.rrect(bx as f32, (ry + self.px(7.)) as f32, bw, 6. * s, 3. * s, th().line, 1.);
+            cc.rrect(bx as f32, (ry + self.px(7.)) as f32, bw, 6. * s, 3. * s, th().ink, LINE_A);
             cc.rrect(bx as f32, (ry + self.px(7.)) as f32, (bw * wr).max(4. * s), 6. * s, 3. * s, wr_color(wr), 1.);
             cc.text(&format!("{:.0} % · {n}", wr * 100.), f.tiny, th().muted, rect(bx + bw as i32 + self.px(6.), ry, self.px(60.), self.px(20.)), L);
             ry += self.px(24.);
@@ -1801,7 +1854,7 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
         let rh = self.px(64.);
         for g in &p.games {
             if y + rh >= 0 && y <= cc.h {
-                cc.rrect(0., y as f32, cc.w as f32, (rh - self.px(6.)) as f32, 10. * s, draw::lerp(th().card, if g.win { th().blue } else { th().red }, if th().light { 0.07 } else { 0.12 }), 1.);
+                cc.rrect(0., y as f32, cc.w as f32, (rh - self.px(6.)) as f32, 10. * s, if g.win { th().blue } else { th().red }, 0.11);
                 cc.rrect(0., y as f32, 4. * s, (rh - self.px(6.)) as f32, 2. * s, if g.win { th().blue } else { th().red }, 1.);
                 cc.text(if g.win { "Victoire" } else { "Défaite" }, f.bold, if g.win { th().blue } else { th().red }, rect(self.px(16.), y + self.px(6.), self.px(130.), self.px(20.)), L);
                 cc.text(queue_name(g.queue), f.small, th().ink, rect(self.px(16.), y + self.px(24.), self.px(140.), self.px(16.)), L);
@@ -1818,7 +1871,7 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
                 let slot = self.px(30.);
                 let mut ix = cc.w - 7 * (slot + self.px(4.)) - self.px(10.);
                 for &it in &g.items {
-                    if it == 0 { cc.rrect(ix as f32, (y + self.px(13.)) as f32, slot as f32, slot as f32, 6. * s, th().slot, 1.); } else { pic(cc, imgs, ver, &Icon::Item(it), ix, y + self.px(13.), slot, 6. * s, 1.); }
+                    if it == 0 { cc.rrect(ix as f32, (y + self.px(13.)) as f32, slot as f32, slot as f32, 6. * s, th().ink, SLOT_A); } else { pic(cc, imgs, ver, &Icon::Item(it), ix, y + self.px(13.), slot, 6. * s, 1.); }
                     ix += slot + self.px(4.);
                 }
                 if g.id != 0 { self.hc(rect(0, y, cc.w, rh - self.px(6.)), Act::Game(g.id)); }
@@ -1850,7 +1903,7 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
                 cc.rrect(bx, if v >= 0. { zero - bh } else { zero }, bw, bh.max(1.), (bw / 3.).min(2. * s), *color, 1.);
             }
         }
-        cc.rrect(gx, zero, gw, 1. * s, 0., th().line, 1.);
+        cc.rrect(gx, zero, gw, 1. * s, 0., th().ink, LINE_A);
         let mut lx = x + self.px(14.);
         for (vals, color, name) in series {
             cc.circle((lx + self.px(5.)) as f32, (y + h - self.px(17.)) as f32, 4. * s, *color, 1.);
@@ -1926,13 +1979,13 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
                 cc.text(&format!("{} / {} / {} · niv. {}", l.k, l.d, l.a, l.level), f.small, th().muted, rect(self.px(82.), ry + self.px(22.), self.px(150.), self.px(18.)), L);
                 cc.text(&format!("{} CS · {} po · vision {}", l.cs, thousands(l.gold), l.vision), f.small, th().ink, rect(self.px(236.), ry, self.px(220.), self.px(44.)), L);
                 let bw = self.px(110.) as f32;
-                cc.rrect(self.px(460.) as f32, (ry + self.px(18.)) as f32, bw, 8. * s, 4. * s, th().line, 1.);
+                cc.rrect(self.px(460.) as f32, (ry + self.px(18.)) as f32, bw, 8. * s, 4. * s, th().ink, LINE_A);
                 cc.rrect(self.px(460.) as f32, (ry + self.px(18.)) as f32, bw * l.dmg as f32 / max_dmg as f32, 8. * s, 4. * s, 0xE8843A, 1.);
                 cc.text(&thousands(l.dmg), f.tiny, th().muted, rect(self.px(460.), ry + self.px(28.), self.px(110.), self.px(14.)), L);
                 let slot = self.px(28.);
                 let mut ix = cc.w - 7 * (slot + self.px(3.)) - self.px(12.);
                 for &it in &l.items {
-                    if it == 0 { cc.rrect(ix as f32, (ry + self.px(8.)) as f32, slot as f32, slot as f32, 5. * s, th().slot, 1.); } else { pic(cc, imgs, ver, &Icon::Item(it), ix, ry + self.px(8.), slot, 5. * s, 1.); }
+                    if it == 0 { cc.rrect(ix as f32, (ry + self.px(8.)) as f32, slot as f32, slot as f32, 5. * s, th().ink, SLOT_A); } else { pic(cc, imgs, ver, &Icon::Item(it), ix, ry + self.px(8.), slot, 5. * s, 1.); }
                     ix += slot + self.px(3.);
                 }
                 ry += self.px(50.);
@@ -2029,7 +2082,7 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
                 cc.text(&e.title, f.big, th().ink, rect(self.px(84.), y + self.px(12.), self.px(400.), self.px(26.)), L);
                 if e.champ.as_ref().map(|c| pool.contains(c)).unwrap_or(false) {
                     let bx = self.px(84.) + draw::text_width(cc.dc, &e.title, f.big) + self.px(12.);
-                    cc.rrect(bx as f32, (y + self.px(16.)) as f32, self.px(70.) as f32, self.px(20.) as f32, 10. * s, th().accent_bg, 1.);
+                    cc.rrect(bx as f32, (y + self.px(16.)) as f32, self.px(70.) as f32, self.px(20.) as f32, 10. * s, th().teal, TINT_A);
                     cc.text("Ta pool", f.tiny, th().teal, rect(bx, y + self.px(16.), self.px(70.), self.px(20.)), C);
                 }
                 cc.text(&e.context, f.small, th().muted, RECT { left: self.px(84.), top: y + self.px(42.), right: self.px(84.) + tw, bottom: y + self.px(42.) + ch_h }, DT_LEFT | DT_WORDBREAK);
@@ -2091,13 +2144,12 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
         let qh = self.px(96.);
         self.card_bg(cc, rect(0, y, cc.w, qh));
         let tx = if let Some(ic) = &q.icon { pic(cc, imgs, ver, ic, self.px(20.), y + self.px(16.), self.px(64.), 12. * s, 1.); self.px(100.) } else { self.px(20.) };
-        cc.text(&q.q, f.big, th().ink, RECT { left: tx, top: y, right: cc.w - self.px(20.), bottom: y + qh }, DT_LEFT | DT_VCENTER | DT_WORDBREAK);
+        cc.text(&q.q, f.big, th().ink, RECT { left: tx, top: y, right: cc.w - self.px(20.), bottom: y + qh }, L);
         y += qh + self.px(14.);
         let (bw, bh) = ((cc.w - self.px(12.)) / 2, self.px(64.));
         for (i, (label, icon)) in q.options.iter().enumerate() {
             let r = rect((i as i32 % 2) * (bw + self.px(12.)), y + (i as i32 / 2) * (bh + self.px(12.)), bw, bh);
-            let col = match q.picked { Some(_) if i == q.answer => draw::lerp(th().card, th().green, 0.22), Some(p) if p == i => draw::lerp(th().card, th().red, 0.22), _ => th().card };
-            cc.rrect(r.left as f32, r.top as f32, bw as f32, bh as f32, 12. * s, col, 1.);
+            match q.picked { Some(_) if i == q.answer => self.tinted_card(cc, r, th().green, 0.22), Some(p) if p == i => self.tinted_card(cc, r, th().red, 0.22), _ => self.card_bg(cc, r) }
             let lx = if let Some(ic) = icon { pic(cc, imgs, ver, ic, r.left + self.px(14.), r.top + self.px(12.), self.px(40.), 8. * s, 1.); r.left + self.px(66.) } else { r.left + self.px(20.) };
             cc.text(label, f.bold, th().ink, RECT { left: lx, top: r.top, right: r.right - self.px(12.), bottom: r.bottom }, L);
             if q.picked.is_none() { self.hc(r, Act::QuizPick(i)); }
@@ -2129,7 +2181,7 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
             cc.rrect(sx as f32, (y + self.px(17.)) as f32, sw as f32, sh as f32, sh as f32 / 2., if on { th().teal } else { th().off }, 1.);
             cc.circle(if on { sx + sw - sh / 2 } else { sx + sh / 2 } as f32, (y + self.px(17.) + sh / 2) as f32, sh as f32 / 2. - 3. * s, 0xFFFFFF, 1.);
             self.hc(rect(0, y, cc.w, rh), Act::Toggle(i));
-            if i + 1 < TOGGLES.len() { cc.rrect(self.px(20.) as f32, (y + rh - 1) as f32, (cc.w - self.px(40.)) as f32, 1., 0., th().line, 1.); }
+            if i + 1 < TOGGLES.len() { cc.rrect(self.px(20.) as f32, (y + rh - 1) as f32, (cc.w - self.px(40.)) as f32, 1., 0., th().ink, LINE_A); }
             y += rh;
         }
         y += self.px(24.);
@@ -2153,7 +2205,7 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
         for (t, a, bw) in [("−", Some(Act::VolDown), self.px(36.)), ("", None, self.px(76.)), ("+", Some(Act::VolUp), self.px(36.))] {
             let r = rect(bx, y + self.px(20.), bw, self.px(36.));
             let label = if a.is_none() { format!("{} %", st.settings.volume) } else { t.to_string() };
-            cc.rrect(r.left as f32, r.top as f32, bw as f32, self.px(36.) as f32, 8. * s, th().button, 1.);
+            cc.rrect(r.left as f32, r.top as f32, bw as f32, self.px(36.) as f32, 8. * s, th().ink, BUTTON_A);
             cc.text(&label, f.bold, th().ink, r, C);
             if let Some(a) = a { self.hc(r, a); }
             bx += bw + self.px(6.);
@@ -2190,7 +2242,7 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
         self.button(cc, rect(0, y, self.px(190.), self.px(36.)), "Rapport de bug (zip)", Act::BugReport);
         self.button(cc, rect(self.px(202.), y, self.px(150.), self.px(36.)), "Quitter Blue", Act::Quit);
         let r = rect(self.px(364.), y, self.px(150.), self.px(36.));
-        cc.rrect(r.left as f32, r.top as f32, self.px(150.) as f32, self.px(36.) as f32, 8. * s, draw::lerp(th().card, th().red, 0.18), 1.);
+        cc.rrect(r.left as f32, r.top as f32, self.px(150.) as f32, self.px(36.) as f32, 8. * s, th().red, 0.16);
         cc.text("Désinstaller", f.bold, th().red, r, C);
         self.hc(r, Act::Uninstall);
         y += self.px(56.);

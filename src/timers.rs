@@ -11,6 +11,9 @@ pub const HERALD: f32 = 900.;
 pub const BARON: f32 = 1200.;
 pub const BARON_RESPAWN: f32 = 360.;
 pub const INHIB_RESPAWN: f32 = 300.;
+pub const BARON_BUFF: f32 = 180.;
+/// A notice is given within this many seconds of its moment, or not at all.
+const WINDOW: f32 = 15.;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Objective {
@@ -47,7 +50,7 @@ pub fn upcoming(s: &Snapshot) -> Vec<Objective> {
                 let at = e.time + INHIB_RESPAWN;
                 if at > s.time {
                     let ours = owner == mine;
-                    out.push(Objective { key: format!("inhib{}", e.id), label: if ours { "Ton inhibiteur".into() } else { "L'inhibiteur ennemi".into() }, at, ours: Some(ours) });
+                    out.push(Objective { key: format!("inhib{}", e.id), label: if ours { "Ton inhibiteur".into() } else { "Inhibiteur ennemi".into() }, at, ours: Some(ours) });
                 }
             }
             _ => {}
@@ -61,43 +64,62 @@ pub fn upcoming(s: &Snapshot) -> Vec<Objective> {
     };
     if let Some((at, elder)) = dragon {
         let n = drakes[0] + drakes[1];
-        out.push(Objective { key: format!("dragon{n}{elder}"), label: if elder { "Le Dragon Ancestral".into() } else { "Le Drake".into() }, at, ours: None });
+        out.push(Objective { key: format!("dragon{n}{elder}"), label: if elder { "Ancestral".into() } else { "Drake".into() }, at, ours: None });
     }
-    if !grubs_dead && s.time < HERALD { out.push(Objective { key: "grubs".into(), label: "Les Larves du Néant".into(), at: GRUBS, ours: None }); }
-    if !herald_dead && s.time < BARON { out.push(Objective { key: "herald".into(), label: "Le Héraut".into(), at: HERALD, ours: None }); }
+    if !grubs_dead && s.time < HERALD { out.push(Objective { key: "grubs".into(), label: "Larves".into(), at: GRUBS, ours: None }); }
+    if !herald_dead && s.time < BARON { out.push(Objective { key: "herald".into(), label: "Héraut".into(), at: HERALD, ours: None }); }
     let baron = baron_dead.map(|t| t + BARON_RESPAWN).unwrap_or(BARON);
-    out.push(Objective { key: format!("baron{baron}"), label: "Le Nashor".into(), at: baron, ours: None });
+    out.push(Objective { key: format!("baron{baron}"), label: "Nashor".into(), at: baron, ours: None });
     out.sort_by(|a, b| a.at.total_cmp(&b.at));
     out
 }
 
-/// Remembers what was already said, so each warning comes once.
+/// Remembers what was already said, so each notice comes once.
 #[derive(Default)]
 pub struct Announcer { said: HashSet<String> }
 
 impl Announcer {
-    /// Warnings due now: one, a minute before the spawn (the game itself shows the spawn). Inhibitors: 30 s before.
+    /// The objective notices due now, facts only: a minute before a spawn (30 s for inhibitors) with the drake count, and at each
+    /// drake or Baron taken, whose it is and when the next one comes.
     pub fn due(&mut self, s: &Snapshot) -> Vec<String> {
         let mut out = Vec::new();
-        // Soul point: the next drake decides the soul for the team at 3.
         let mine = s.my_team().to_string();
+        let up = upcoming(s);
         let (mut us, mut them) = (0, 0);
-        for e in s.events.iter().filter(|e| e.name == "DragonKill" && !e.dragon.eq_ignore_ascii_case("Elder")) {
-            if s.team_of(&e.killer) == Some(mine.as_str()) { us += 1 } else { them += 1 }
+        for e in s.events.iter().filter(|e| matches!(e.name.as_str(), "DragonKill" | "BaronKill")) {
+            let ours = s.team_of(&e.killer) == Some(mine.as_str());
+            let elder = e.dragon.eq_ignore_ascii_case("Elder");
+            let drake = e.name == "DragonKill" && !elder;
+            if drake { if ours { us += 1 } else { them += 1 } }
+            // Only fresh kills: joining late does not replay the game.
+            if s.time - e.time > WINDOW || !self.said.insert(format!("kill{}", e.id)) { continue; }
+            let side = if ours { "pour vous" } else { "pour eux" };
+            out.push(if e.name == "BaronKill" {
+                format!("Nashor {side}, buff jusqu'à {}. Prochain à {}.", clock(e.time + BARON_BUFF), clock(e.time + BARON_RESPAWN))
+            } else if elder {
+                format!("Ancestral {side}. Prochain à {}.", clock(e.time + ELDER_RESPAWN))
+            } else if us.max(them) >= 4 {
+                format!("Âme {side}. Ancestral à {}.", clock(e.time + ELDER_RESPAWN))
+            } else {
+                format!("Drake {side} : {us} à {them}. Prochain à {}.", clock(e.time + DRAGON_RESPAWN))
+            });
         }
-        if us == 3 && self.said.insert("soul-us".into()) { out.push("Vous êtes à l'âme : le prochain drake vous la donne.".into()); }
-        if them == 3 && self.said.insert("soul-them".into()) { out.push("Ils sont à l'âme : le prochain drake la leur donne.".into()); }
-        for o in upcoming(s) {
+        for o in up {
             let left = o.at - s.time;
-            let lines: &[(f32, &str, &str)] = if o.ours.is_some() { &[(30., "soon", "revient dans 30 secondes.")] } else { &[(60., "soon", "apparaît dans une minute : bon moment pour poser de la vision.")] };
-            for &(lead, tag, text) in lines {
-                // Fire in a 15 s window after the moment, so a late join does not replay old warnings.
-                if left <= lead && left > lead - 15. && self.said.insert(format!("{}{tag}", o.key)) {
-                    // "Les Larves" is the one plural.
-                    let text = if o.label.starts_with("Les ") { text.replace("apparaît", "apparaissent") } else { text.to_string() };
-                    out.push(format!("{} {text}", o.label));
-                }
-            }
+            let lead = if o.ours.is_some() { 30. } else { 60. };
+            if left > lead || left <= lead - WINDOW || !self.said.insert(o.key.clone()) { continue; }
+            out.push(match o.ours {
+                Some(true) => "Ton inhibiteur revient dans 30 s.".into(),
+                Some(false) => "Inhibiteur ennemi de retour dans 30 s.".into(),
+                None if o.label != "Drake" => format!("{} dans 1 min.", o.label),
+                None => match (us, them) {
+                    (3, 3) => "Drake dans 1 min : âme pour l'équipe qui le prend.".into(),
+                    (3, _) => "Drake dans 1 min : âme possible pour vous.".into(),
+                    (_, 3) => "Drake dans 1 min : âme possible pour eux.".into(),
+                    (0, 0) => "Drake dans 1 min.".into(),
+                    _ => format!("Drake dans 1 min. Drakes : {us} à {them}."),
+                },
+            });
         }
         out
     }
@@ -113,9 +135,9 @@ mod tests {
     fn dragon_respawns_after_kill() {
         let s = Snapshot::parse(&fixture()).unwrap();
         let up = upcoming(&s);
-        let d = up.iter().find(|o| o.label == "Le Drake").unwrap();
+        let d = up.iter().find(|o| o.label == "Drake").unwrap();
         assert_eq!(d.at, 700.);
-        assert!(up.iter().any(|o| o.label == "Le Nashor" && o.at == BARON));
+        assert!(up.iter().any(|o| o.label == "Nashor" && o.at == BARON));
     }
     #[test]
     fn elder_after_soul_and_announces_once() {
@@ -127,14 +149,17 @@ mod tests {
         let s = Snapshot::parse(&v).unwrap();
         assert!(upcoming(&s).iter().any(|o| o.label.contains("Ancestral") && o.at == 1660.));
         let mut a = Announcer::default();
-        assert_eq!(a.due(&s), vec!["Le Dragon Ancestral apparaît dans une minute : bon moment pour poser de la vision.".to_string()]);
+        assert_eq!(a.due(&s), vec!["Ancestral dans 1 min.".to_string()]);
         assert!(a.due(&s).is_empty());
         // Their third drake (at 1000 s) put them at soul point.
         let mut v3 = fixture();
         let ev = v3["events"]["Events"].as_array_mut().unwrap();
         for i in 0..2 { ev.push(serde_json::json!({"EventID": 10 + i, "EventName": "DragonKill", "EventTime": 700. + 300. * i as f64, "DragonType": "Water", "KillerName": "Ennemi Jungle#EUW"})); }
         v3["gameData"]["gameTime"] = serde_json::json!(1010.);
-        assert!(Announcer::default().due(&Snapshot::parse(&v3).unwrap()).iter().any(|l| l.starts_with("Ils sont à l'âme")));
+        let mut a = Announcer::default();
+        assert_eq!(a.due(&Snapshot::parse(&v3).unwrap()), vec!["Drake pour eux : 0 à 3. Prochain à 21:40.".to_string()]);
+        v3["gameData"]["gameTime"] = serde_json::json!(1245.);
+        assert_eq!(a.due(&Snapshot::parse(&v3).unwrap()), vec!["Drake dans 1 min : âme possible pour eux.".to_string()]);
     }
     #[test]
     fn inhib_warning_side() {
@@ -142,6 +167,6 @@ mod tests {
         v["events"]["Events"].as_array_mut().unwrap().push(serde_json::json!({"EventID": 20, "EventName": "InhibKilled", "EventTime": 400., "InhibKilled": "Barracks_T1_L1"}));
         v["gameData"]["gameTime"] = serde_json::json!(675.);
         let s = Snapshot::parse(&v).unwrap();
-        assert_eq!(Announcer::default().due(&s), vec!["Ton inhibiteur revient dans 30 secondes.".to_string()]);
+        assert_eq!(Announcer::default().due(&s), vec!["Ton inhibiteur revient dans 30 s.".to_string()]);
     }
 }

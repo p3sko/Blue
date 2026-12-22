@@ -20,6 +20,7 @@ pub struct Profile { pub tier: String }
 
 /// Advice waits for a calm moment: when the player is dead (the shop is open), or 90 s at most; one at a time, 20 s apart.
 const HOLD_MAX: f32 = 90.;
+const STALE: f32 = 120.;
 const SPACING: f32 = 20.;
 const URGENT_SPACING: f32 = 8.;
 
@@ -31,9 +32,8 @@ pub struct Coach {
     /// Deaths of the player, by killer champion.
     deaths_by: std::collections::HashMap<String, u32>,
     seen_events: u64,
-    /// Items at the last look (a change means the player just shopped), and kills+assists at the last death (no change: deaths in a row).
+    /// Items at the last look (a change means the player just shopped).
     last_items: Vec<u32>,
-    ka_at_death: Option<u32>,
 }
 
 /// Defensive answers by the player's class, against magic then physical damage.
@@ -83,6 +83,8 @@ impl Coach {
     /// The advice to show now, at most one.
     pub fn tips(&mut self, s: &Snapshot, d: &Data, p: &Profile) -> Vec<Tip> {
         for t in self.fresh(s, d, p) { self.pending.push((t, s.time)); }
+        // A figure of the moment is wrong two minutes later; advice on items keeps.
+        self.pending.retain(|(t, at)| s.time - at < STALE || !["cs", "vision", "opp", "myitem", "gold"].iter().any(|k| t.key.starts_with(k)));
         let dead = s.my().map(|m| m.dead).unwrap_or(false);
         let since = self.last_out.map(|t| s.time - t).unwrap_or(f32::MAX);
         // Urgent first, a little apart; the rest wait for a calm moment and more room.
@@ -108,59 +110,59 @@ impl Coach {
         let healers: Vec<String> = healer_ids.iter().map(|c| d.champ_name(c)).collect();
         if min >= 6. && healers.len() >= 2 && !owns(ANTI_HEAL) {
             let opts: &[u32] = match my_class { "adc" => &[3123, 3033], "mage" => &[3916, 3165], "tank" => &[3076, 3075], _ => &[3123, 6609] };
-            self.once(&mut out, "antiheal", format!("Beaucoup de soins en face ({}). Option anti-soin : {}.", healers.join(", "), names(d, opts)), icons(d, &healer_ids, opts));
+            self.once(&mut out, "antiheal", format!("Soins en face : {}. Anti-soin : {}.", healers.join(", "), names(d, opts)), icons(d, &healer_ids, opts));
         }
 
         // Their damage mix, for the defensive slot.
         if min >= 8. && enemies.len() == 5 {
             let magic: f32 = enemies.iter().map(|e| d.magic_share(&e.champ)).sum::<f32>() / 5.;
-            if magic >= 0.58 { self.once(&mut out, "mixap", "Leurs dégâts sont surtout magiques : la résistance magique rentabilise mieux ton objet défensif.".into(), icons(d, &[], &[3065, 3102, 3111])); }
-            if magic <= 0.32 { self.once(&mut out, "mixad", "Leurs dégâts sont surtout physiques : l'armure rentabilise mieux ton objet défensif.".into(), icons(d, &[], &[3075, 3047, 3157])); }
+            if magic >= 0.58 { self.once(&mut out, "mixap", format!("Dégâts adverses : {:.0} % magiques. Défense utile : résistance magique.", magic * 100.), icons(d, &[], &[3065, 3102, 3111])); }
+            if magic <= 0.32 { self.once(&mut out, "mixad", format!("Dégâts adverses : {:.0} % physiques. Défense utile : armure.", (1. - magic) * 100.), icons(d, &[], &[3075, 3047, 3157])); }
         }
 
         // Resistances they stack, read from the items the scoreboard shows.
         if min >= 15. {
             let count = |tag: &str| enemies.iter().flat_map(|e| e.items.iter()).filter(|i| d.items.get(i).map(|x| x.tags.iter().any(|t| t == tag)).unwrap_or(false)).count();
             if matches!(my_class, "adc" | "bruiser") && count("Armor") >= 5 {
-                self.once(&mut out, "armorpen", format!("Ils empilent l'armure. Option pénétration : {}.", names(d, &[3036, 3033, 3071, 6694])), icons(d, &[], &[3036, 3033, 3071, 6694]));
+                self.once(&mut out, "armorpen", format!("Armure en face : {} objets. Pénétration : {}.", count("Armor"), names(d, &[3036, 3033, 3071, 6694])), icons(d, &[], &[3036, 3033, 3071, 6694]));
             }
-            if my_class == "mage" && count("SpellBlock") >= 5 { self.once(&mut out, "magicpen", format!("Ils empilent la résistance magique. Option : {}.", names(d, &[3135, 4645])), icons(d, &[], &[3135, 4645])); }
+            if my_class == "mage" && count("SpellBlock") >= 5 { self.once(&mut out, "magicpen", format!("Résistance magique en face : {} objets. Pénétration : {}.", count("SpellBlock"), names(d, &[3135, 4645])), icons(d, &[], &[3135, 4645])); }
         }
 
         // A cleanse for carries facing suppressions.
         let locker_ids: Vec<String> = enemies.iter().filter(|e| SUPPRESS.contains(&e.champ.as_str())).map(|e| e.champ.clone()).collect();
         let lockers: Vec<String> = locker_ids.iter().map(|c| d.champ_name(c)).collect();
         if my_class == "adc" && min >= 12. && !lockers.is_empty() && !owns(&[3140, 3139, 6035]) {
-            self.once(&mut out, "qss", format!("{} peut te verrouiller. Option : {}.", lockers.join(", "), names(d, &[3140, 3139])), icons(d, &locker_ids, &[3140, 3139]));
+            self.once(&mut out, "qss", format!("Contrôle en face : {}. Purge : {}.", lockers.join(", "), names(d, &[3140, 3139])), icons(d, &locker_ids, &[3140, 3139]));
         }
 
-        // Farm benchmarks for laners, against their own rank.
+        // Farm for laners, against their own rank: at 10 and 20 min, and at 15 and 25 only when it drops.
         let laner = !matches!(me.position.as_str(), "JUNGLE" | "UTILITY") && my_class != "tank";
-        for mark in [10u32, 20] {
-            if laner && min >= mark as f32 && min < mark as f32 + 1. {
-                let rate = me.cs as f32 / min;
-                let target = cs_target(&p.tier);
-                let verdict = if rate >= target + 0.5 { "au-dessus du repère de ton rang" } else if rate >= target - 0.5 { "dans le repère de ton rang" } else { "sous le repère de ton rang" };
+        for (mark, always) in [(10u32, true), (15, false), (20, true), (25, false)] {
+            let (rate, target) = (me.cs as f32 / min.max(1.), cs_target(&p.tier));
+            if laner && min >= mark as f32 && min < mark as f32 + 1. && (always || rate < target * 0.85) {
                 let fr = |x: f32| format!("{x:.1}").replace('.', ",");
-                self.once(&mut out, &format!("cs{mark}"), format!("{mark} min : {} sbires ({}/min), {verdict} ({}).", me.cs, fr(rate), fr(target)), vec![Icon::Champ(me.champ.clone())]);
+                self.once(&mut out, &format!("cs{mark}"), format!("{mark} min : {} CS, {}/min. Repère de ton rang : {}.", me.cs, fr(rate), fr(target)), vec![Icon::Champ(me.champ.clone())]);
             }
         }
 
         // Lane opponent's power spikes: level 6, and each finished legendary. Visible on the scoreboard.
         if let Some(opp) = enemies.iter().find(|e| !me.position.is_empty() && e.position == me.position) {
             let name = d.champ_name(&opp.champ);
-            if opp.level >= 6 { self.now(&mut out, "opp6", format!("{name} est niveau 6 : son ultime est disponible."), vec![Icon::Champ(opp.champ.clone())]); }
+            if opp.level >= 6 { self.now(&mut out, "opp6", format!("{name} niveau 6 : ultime disponible."), vec![Icon::Champ(opp.champ.clone())]); }
             let done: Vec<u32> = opp.items.iter().copied().filter(|&i| is_legendary(d, i)).collect();
             if let Some(&last) = done.last() {
                 let n = done.len();
-                if n <= 2 { self.now(&mut out, &format!("oppitem{n}"), format!("{name} a terminé {} ({}{} objet).", d.item_name(last), n, if n == 1 { "er" } else { "e" }), vec![Icon::Champ(opp.champ.clone()), Icon::Item(last)]); }
+                if n <= 2 { self.now(&mut out, &format!("oppitem{n}"), format!("{name} a fini {} ({n}/6).", d.item_name(last)), vec![Icon::Champ(opp.champ.clone()), Icon::Item(last)]); }
             }
         }
 
-        // The player's own power spikes: finished legendaries.
+        // The player's own finished items, against the lane opponent's.
         let mine: Vec<u32> = me.items.iter().copied().filter(|&i| is_legendary(d, i)).collect();
-        let spike = |n: usize| match n { 1 => "Premier objet terminé : ton champion vient de prendre un vrai palier.", 2 => "Deux objets terminés : c'est ton pic de puissance de milieu de partie.", _ => "Trois objets terminés : l'essentiel de ton build est là." };
-        if (1..=3).contains(&mine.len()) { let n = mine.len(); self.once(&mut out, &format!("myitem{n}"), spike(n).into(), mine.iter().map(|&i| Icon::Item(i)).collect()); }
+        if let Some(opp) = enemies.iter().find(|e| !me.position.is_empty() && e.position == me.position).filter(|_| (1..=3).contains(&mine.len())) {
+            let (n, m) = (mine.len(), opp.items.iter().filter(|&&i| is_legendary(d, i)).count());
+            self.once(&mut out, &format!("myitem{n}"), format!("Objets terminés : toi {n}, {} {m}.", d.champ_name(&opp.champ)), mine.iter().map(|&i| Icon::Item(i)).chain([Icon::Champ(opp.champ.clone())]).collect());
+        }
 
         // Death recap: the second death to the same champion gets a defensive option against their damage type.
         let mine_names = &me.names;
@@ -173,7 +175,7 @@ impl Coach {
                     if *k == 2 {
                         let magic = d.magic_share(&killer.champ) >= 0.5;
                         let opts = defensive(my_class, magic);
-                        self.once(&mut out, &format!("death{}", killer.champ), format!("2e mort contre {} (dégâts surtout {}). Option défensive : {}.", d.champ_name(&killer.champ), if magic { "magiques" } else { "physiques" }, names(d, opts)), icons(d, &[killer.champ.clone()], opts));
+                        self.once(&mut out, &format!("death{}", killer.champ), format!("2 morts contre {}, dégâts {}. Défense : {}.", d.champ_name(&killer.champ), if magic { "magiques" } else { "physiques" }, names(d, opts)), icons(d, &[killer.champ.clone()], opts));
                     }
                 }
             }
@@ -187,7 +189,7 @@ impl Coach {
             let bucket = ((min - 8.) / 5.).floor();
             if min >= 8. && (min - 8.) % 5. < 1. && gap.abs() >= 800 {
                 let who = d.champ_name(&opp.champ);
-                let text = if gap > 0 { format!("{gap} po d'objets d'avance sur {who} : bon moment pour mettre la pression ou aider ailleurs.") } else { format!("{who} a {} po d'objets de plus que toi : jouer prudemment ou demander de l'aide sont des options.", -gap) };
+                let text = if gap > 0 { format!("Objets : +{gap} po sur {who}.") } else { format!("Objets : {who} a {} po de plus que toi.", -gap) };
                 self.once(&mut out, &format!("gap{bucket}"), text, icons(d, &[opp.champ.clone()], &[]));
             }
         }
@@ -195,31 +197,11 @@ impl Coach {
         let shopped = !self.last_items.is_empty() && me.items.iter().any(|i| !self.last_items.contains(i));
         self.last_items = me.items.clone();
         if shopped && min >= 6. && !me.items.contains(&2055) {
-            self.once(&mut out, &format!("ward{}", (min / 6.) as u32), "Pas de balise de contrôle sur toi : 75 po pour voir les objectifs, c'est souvent rentable.".into(), icons(d, &[], &[2055]));
+            self.once(&mut out, &format!("ward{}", (min / 6.) as u32), "Aucune balise de contrôle sur toi (75 po).".into(), icons(d, &[], &[2055]));
         }
-        // Two deaths in a row (no kill or assist in between): one tip to steady the game.
-        let ka = me.kills + me.assists;
-        if me.dead && self.said.insert(format!("dead{}", me.deaths)) {
-            if self.ka_at_death == Some(ka) && me.deaths >= 2 {
-                self.once(&mut out, &format!("streak{}", me.deaths), "Deux morts d'affilée : jouer plus près de ta tour ou attendre ton équipe quelques minutes sont des options.".into(), Vec::new());
-            }
-            self.ka_at_death = Some(ka);
-        }
-        // Farm dropping off at 15 and 25 minutes, for laners.
-        for mark in [15u32, 25] {
-            if laner && min >= mark as f32 && min < mark as f32 + 1. {
-                let rate = me.cs as f32 / min;
-                let target = cs_target(&p.tier);
-                if rate < target * 0.85 {
-                    let fr = |x: f32| format!("{x:.1}").replace('.', ",");
-                    self.once(&mut out, &format!("farm{mark}"), format!("{} CS/min à {mark} min, sous le repère de ton rang ({}) : les vagues sur les côtés rapportent de l'or sans trop de risque.", fr(rate), fr(target)), Vec::new());
-                }
-            }
-        }
-
         // Vision for supports.
         if me.position == "UTILITY" && min >= 15. && min < 16. && me.ward_score < 15. {
-            self.once(&mut out, "vision", format!("Score de vision {:.0} à 15 min : une balise de contrôle de plus change souvent les objectifs.", me.ward_score), icons(d, &[], &[2055]));
+            self.once(&mut out, "vision", format!("Vision à 15 min : {:.0}. Repère : 15.", me.ward_score), icons(d, &[], &[2055]));
         }
         out
     }
@@ -247,7 +229,7 @@ mod tests {
         let s = Snapshot::parse(&v).unwrap();
         let mut c = Coach::default();
         let t = c.tips(&s, &d, &p);
-        assert!(t.len() == 1 && t[0].key == "opp6" && t[0].text.starts_with("Caitlyn est niveau 6"), "{t:?}");
+        assert!(t.len() == 1 && t[0].key == "opp6" && t[0].text.starts_with("Caitlyn niveau 6"), "{t:?}");
         // Killed twice by Caitlyn (physical): an armor option for a marksman.
         let ev = v["events"]["Events"].as_array_mut().unwrap();
         for i in 0..2 { ev.push(serde_json::json!({"EventID": 30 + i, "EventName": "ChampionKill", "EventTime": 310. + i as f64, "KillerName": "Ennemi Adc#EUW", "VictimName": "Blue Tester#EUW"})); }
@@ -276,24 +258,18 @@ mod tests {
         let s = at(600.5, true);
         let tips = Coach::default().fresh(&s, &sample(), &Profile { tier: "GOLD".into() });
         let cs = tips.iter().find(|t| t.key == "cs10").unwrap();
-        assert!(cs.text.contains("55 sbires") && cs.text.contains("sous le repère"), "{}", cs.text);
+        assert!(cs.text.contains("55 CS") && cs.text.contains("Repère de ton rang : 6,0"), "{}", cs.text);
     }
     #[test]
-    fn two_deaths_in_a_row_and_farm_dropping() {
-        let snap = |t: f64, deaths: u32, cs: u32| {
+    fn farm_dropping_is_said_and_good_farm_is_not() {
+        let snap = |cs: u32| {
             let mut v = fixture();
-            v["gameData"]["gameTime"] = serde_json::json!(t);
-            for p in v["allPlayers"].as_array_mut().unwrap() { p["level"] = serde_json::json!(5); }
-            v["allPlayers"][3]["isDead"] = serde_json::json!(true);
-            v["allPlayers"][3]["scores"] = serde_json::json!({"kills": 1, "deaths": deaths, "assists": 1, "creepScore": cs, "wardScore": 10.0});
+            v["gameData"]["gameTime"] = serde_json::json!(905.);
+            v["allPlayers"][3]["scores"] = serde_json::json!({"kills": 1, "deaths": 2, "assists": 1, "creepScore": cs, "wardScore": 10.0});
             Snapshot::parse(&v).unwrap()
         };
-        let (d, p) = (sample(), Profile { tier: "GOLD".into() });
-        let mut c = Coach::default();
-        assert!(!c.fresh(&snap(400., 1, 60), &d, &p).iter().any(|t| t.key.starts_with("streak")));
-        // Died again without a kill or assist in between.
-        assert!(c.fresh(&snap(480., 2, 70), &d, &p).iter().any(|t| t.key == "streak2"));
-        // 15 min with 60 CS is 4 CS/min, under 85 % of Gold's 6.
-        assert!(Coach::default().fresh(&snap(905., 2, 60), &d, &p).iter().any(|t| t.key == "farm15"));
+        let said = |cs: u32| Coach::default().fresh(&snap(cs), &sample(), &Profile { tier: "GOLD".into() }).iter().any(|t| t.key == "cs15");
+        // 60 CS at 15 min is 4 a minute, under 85 % of Gold's 6; 90 is right on it.
+        assert!(said(60) && !said(90));
     }
 }

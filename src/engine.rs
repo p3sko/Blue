@@ -97,7 +97,8 @@ pub struct State {
     /// Finished games opened from the history: all ten players.
     pub game_details: std::collections::HashMap<u64, Vec<crate::library::Line>>,
     pub timelines: std::collections::HashMap<u64, crate::library::Timeline>,
-    /// In-game scouting: each player's solo rank by Riot ID (inner None: unranked).
+    /// In-game scouting by Riot ID: rank and mastery first, results over the last games when they arrive.
+    pub form: std::collections::HashMap<String, crate::library::Form>,
     pub scout: std::collections::HashMap<String, crate::library::Scout>,
     pub loading: std::collections::HashSet<String>,
     /// Loads that failed, and when: retried after 30 s, not on every redraw.
@@ -338,16 +339,16 @@ pub fn run(s: Shared, cmds: Receiver<Cmd>, voice: Sender<Say>) {
                 if set.items && !set.focus {
                     if let Some(a) = &advice {
                         let icons: Vec<Icon> = if a.finish { vec![Icon::Item(a.target)] } else { a.buy.iter().chain(std::iter::once(&a.target)).map(|&i| Icon::Item(i)).collect() };
-                        if me.dead && !g.was_dead && (a.finish || !a.buy.is_empty()) { notify(&s, &voice, crate::shop::sentence(&data, a, snap.gold as u32), Kind::Item, icons.clone()); }
+                        if me.dead && !g.was_dead && (a.finish || !a.buy.is_empty()) { notify(&s, &voice, crate::shop::sentence(&data, a), Kind::Item, icons.clone()); }
                         // Alive with enough gold for 20 s: once per item, the player picks when to go back.
                         if a.finish && !me.dead {
                             let since = *g.can_finish_since.get_or_insert(snap.time);
-                            if snap.time - since >= 20. && g.finish_said.insert(a.target) { notify(&s, &voice, crate::shop::sentence(&data, a, snap.gold as u32), Kind::Item, icons.clone()); }
+                            if snap.time - since >= 20. && g.finish_said.insert(a.target) { notify(&s, &voice, crate::shop::sentence(&data, a), Kind::Item, icons.clone()); }
                         } else { g.can_finish_since = None; }
                         // A big enough piece (900 po and up) affordable for 20 s: worth a trip back too.
                         if !a.finish && !me.dead && a.cost >= 900 {
                             let since = *g.can_part_since.get_or_insert(snap.time);
-                            if snap.time - since >= 20. && g.part_said.insert(a.buy[0]) { notify(&s, &voice, crate::shop::sentence(&data, a, snap.gold as u32), Kind::Item, icons); }
+                            if snap.time - since >= 20. && g.part_said.insert(a.buy[0]) { notify(&s, &voice, crate::shop::sentence(&data, a), Kind::Item, icons); }
                         } else { g.can_part_since = None; }
                     }
                 }
@@ -356,7 +357,7 @@ pub fn run(s: Shared, cmds: Receiver<Cmd>, voice: Sender<Say>) {
                 if set.skills && !set.focus && snap.level > g.last_level {
                     if let Some(k) = snap.skill_to_level(&b.skill_order) {
                         g.last_level = snap.level;
-                        notify(&s, &voice, format!("Niveau {} : monte {k}.", snap.level), Kind::Skill, Vec::new());
+                        notify(&s, &voice, format!("Niveau {} : {k}.", snap.level), Kind::Skill, Vec::new());
                     }
                 }
                 let mut st = lock(&s);
@@ -376,7 +377,7 @@ pub fn run(s: Shared, cmds: Receiver<Cmd>, voice: Sender<Say>) {
                 // The game just ended: a recap from its last read, and the profile refreshed a minute later (LP, history).
                 let mut st = lock(&s);
                 let recap = st.live.as_ref().and_then(|l| crate::recap::recap(l, &st.tier));
-                st.game_time = None; st.timers.clear(); st.live = None; st.view = None; st.undo = None;
+                st.scout.clear(); st.form.clear(); st.game_time = None; st.timers.clear(); st.live = None; st.view = None; st.undo = None;
                 let ready = recap.is_some();
                 st.recap = recap;
                 drop(st);

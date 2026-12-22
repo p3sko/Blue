@@ -34,8 +34,8 @@ Pas besoin de droits administrateur. Blue s'installe dans ton dossier utilisateu
 - ton adversaire de voie, les bons choix et les counters, ton propre bilan contre lui, les bans conseillés, l'analyse des deux compositions, tes alliés et leur rang.
 
 **En partie**, des petites bulles discrètes au milieu à droite de l'écran :
-- objectifs une minute avant (Drake, Larves, Héraut, Nashor, âme du dragon) avec un rappel de vision, et un bandeau des timers qui dit aussi quoi acheter ;
-- le rang des 10 joueurs et leurs parties récentes sur leur champion ;
+- objectifs une minute avant (Drake, Larves, Héraut, Nashor, âme du dragon), puis l'heure du prochain dès qu'il tombe ;
+- avec Tab, en haut de l'écran : rang et LP des 10 joueurs, leur taux de victoire, celui sur leur champion et s'ils ont l'habitude de le jouer ;
 - **quoi acheter maintenant** avec ton or, adapté à l'équipe adverse (anti-soin, résistances, pénétration), annoncé quand tu es mort ou quand l'objet devient finançable ;
 - pics de puissance, ordre des compétences, repères de farm et de vision ;
 - la voix est désactivée par défaut et **Ctrl+Alt+B** coupe tout.
