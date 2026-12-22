@@ -1,0 +1,213 @@
+<!doctype html>
+<!-- The Blue trailer, 41 s. render(t) draws any instant, so render.mjs can shoot it frame by frame with no window on screen.
+     The music runs at 120 BPM with its drop at 7.0 s: every cut falls on a half second. -->
+<meta charset="utf-8">
+<style>
+@font-face{font-family:O;src:url(../assets/fonts/Outfit-Light.ttf);font-weight:300}
+@font-face{font-family:O;src:url(../assets/fonts/Outfit-Regular.ttf);font-weight:400}
+@font-face{font-family:O;src:url(../assets/fonts/Outfit-Medium.ttf);font-weight:500}
+*{box-sizing:border-box;margin:0}
+body{width:1920px;height:1080px;overflow:hidden;background:#04060c;font-family:O;color:#fff}
+.full{position:absolute;inset:0}
+#cam{perspective:1500px;transform-style:flat}
+.scene{position:absolute;inset:0;perspective:1500px;display:none}
+.rig,.p3{position:absolute;transform-style:preserve-3d}
+.rig{left:960px;top:540px;width:0;height:0}
+.win{position:absolute;width:1530px;height:1020px;left:-765px;top:-510px;transform-style:preserve-3d}
+.face{position:absolute;inset:0;border-radius:26px;background-size:100% 100%;box-shadow:0 70px 140px #000b,0 0 0 1.5px #a9cdff38,0 0 90px #2f7bff30}
+.sheen{position:absolute;inset:0;border-radius:inherit;overflow:hidden;pointer-events:none}
+.sheen i{position:absolute;top:-30%;height:160%;width:26%;background:linear-gradient(90deg,#fff0,#dcecff26 45%,#fff3 52%,#fff0);transform:skewX(-18deg)}
+.hole{position:absolute;background:#0a1120;border-radius:18px}
+.pop{position:absolute;border-radius:18px;background-repeat:no-repeat}
+.cap{position:absolute;font-weight:500;letter-spacing:-.035em;line-height:1.02;white-space:nowrap}
+.cap .m{display:inline-block;overflow:hidden;padding:.08em .06em .2em;margin:-.08em -.06em -.2em;vertical-align:top}
+.cap .c{display:inline-block;white-space:pre;background:linear-gradient(180deg,#fff 20%,#bcd6ff 95%);-webkit-background-clip:text;color:transparent;padding:.08em .03em .2em;margin:-.08em -.03em -.2em}
+.cap.b .c{background-image:linear-gradient(180deg,#8fdcff 10%,#3f86ff 90%)}
+.cap.r .c{background-image:linear-gradient(180deg,#d9c4ff 10%,#8d63ff 90%)}
+.small{position:absolute;white-space:nowrap;font-weight:400;color:#a9bedd;letter-spacing:.01em}
+.blob{position:absolute;border-radius:50%}
+svg{overflow:visible;position:absolute}
+</style>
+<body>
+<div id="cam" class="full">
+  <div id="bg" class="full"></div>
+  <div id="stage" class="full"></div>
+</div>
+<canvas id="dust" class="full" width="1920" height="1080" style="mix-blend-mode:screen"></canvas>
+<div id="flash" class="full" style="opacity:0"></div>
+<div class="full" style="background:radial-gradient(ellipse at 50% 48%,#0000 58%,#0009 100%)"></div>
+<div id="grain" class="full" style="background:url(a2/img/grain.png);background-size:1920px;opacity:.055;mix-blend-mode:overlay"></div>
+<div id="black" class="full" style="background:#000;opacity:0"></div>
+<script>
+const $=(tag,css,parent,cls)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(css)e.style.cssText=css;parent&&parent.append(e);return e}
+const clamp=(x,a=0,b=1)=>Math.min(b,Math.max(a,x)), mix=(a,b,u)=>Array.isArray(a)?a.map((x,i)=>x+(b[i]-x)*u):a+(b-a)*u
+const E={lin:u=>u,out:u=>1-Math.pow(1-u,4),expo:u=>u>=1?1:1-Math.pow(2,-10*u),in:u=>u*u*u,io:u=>u<.5?8*u*u*u*u:1-Math.pow(-2*u+2,4)/2,sine:u=>.5-.5*Math.cos(Math.PI*u),
+  back:u=>1+2.2*Math.pow(u-1,3)+1.2*Math.pow(u-1,2),spring:u=>u>=1?1:1-Math.exp(-6.5*u)*Math.cos(9*u)}
+const S=(t,a,b,e=E.out)=>e(clamp((t-a)/(b-a)))
+/** Keyframes: [[time, value, easing into it], ...] */
+const K=(t,k)=>{if(t<=k[0][0])return k[0][1];for(let i=1;i<k.length;i++)if(t<k[i][0])return mix(k[i-1][1],k[i][1],(k[i][2]||E.io)((t-k[i-1][0])/(k[i][0]-k[i-1][0])));return k.at(-1)[1]}
+const rnd=(s=>()=>(s=Math.imul(s^s>>>15,1|s),s^=s+Math.imul(s^s>>>7,61|s),((s^s>>>14)>>>0)/4294967296))(41)
+const T3=(e,x,y,z,rx=0,ry=0,rz=0,s=1)=>e.style.transform=`translate3d(${x}px,${y}px,${z}px) rotateX(${rx}deg) rotateY(${ry}deg) rotateZ(${rz}deg) scale(${s})`
+const blur=(e,b)=>e.style.filter=b>.25?`blur(${b.toFixed(2)}px)`:'none'
+const img=n=>`url(a2/img/${n})`
+
+const scenes=[]
+const scene=(from,to,build)=>{const el=$('div','',stage,'scene'),fn=build(el);scenes.push({el,from,to,fn})}
+/** A window of Blue, 1530 x 1020; regions are given in Blue's own pixels (1020 x 680). */
+const win=(rig,pic)=>{const w=$('div','',rig,'win'),f=$('div',`background-image:${img(pic)}`,w,'face'),sh=$('div','',f,'sheen'),i=$('i','',sh)
+  return{el:w,face:f,sheen:u=>i.style.left=-40+u*160+'%',pop:(x,y,ww,h,r=12)=>{const k=1.5,css=`left:${x*k}px;top:${y*k}px;width:${ww*k}px;height:${h*k}px;border-radius:${r*k}px;`
+    const hole=$('div',css+'opacity:0',w,'hole'),p=$('div',css+`background-image:${img(pic)};background-size:1530px 1020px;background-position:${-x*k}px ${-y*k}px`,w,'pop')
+    return(z,glow=0,s=1)=>{const on=z>.5;hole.style.opacity=on?.9*clamp(z/40):0;p.style.display=on?'':'none';p.style.transform=`translateZ(${z}px) scale(${s})`;p.style.boxShadow=`0 ${z*.5}px ${z*.9}px #000a,0 0 0 1.5px rgba(160,205,255,${.25+.6*glow}),0 0 ${50*glow}px rgba(70,150,255,${.75*glow})`}}}}
+/** A line of type whose letters rise out of a mask. */
+const cap=(parent,text,x,y,size,cls='',align='left')=>{const e=$('div',`font-size:${size}px;top:${y}px;${align=='left'?`left:${x}px`:align=='center'?`left:0;width:1920px;text-align:center`:`right:${1920-x}px`}`,parent,'cap '+cls)
+  const cs=[];for(const w of text.split(' ')){const m=$('span','',e,'m');for(const ch of w){const c=$('span','',m,'c');c.textContent=ch;cs.push(c)}e.append(' ')}
+  return(t,a,b=1e9,st=.022)=>{e.style.display=t<a-.01||t>b+.35?'none':'';cs.forEach((c,i)=>{const u=S(t,a+i*st,a+i*st+.55,E.expo),v=S(t,b+i*.006,b+i*.006+.26,E.in);c.style.transform=`translateY(${(1-u)*115-v*118}%) rotate(${(1-u)*7}deg)`})}}
+const small=(parent,text,x,y,size,align)=>{const e=$('div',`font-size:${size}px;top:${y}px;${align?'left:0;width:1920px;text-align:center':`left:${x}px`}`,parent,'small');e.textContent=text;return(t,a,b=1e9)=>{const u=S(t,a,a+.6),v=S(t,b,b+.25,E.in);e.style.opacity=u*(1-v);e.style.letterSpacing=.01+.12*(1-u)+'em';e.style.display=u*(1-v)?'':'none'}}
+/** Entry from the depth on the beat, exit through the camera. */
+const pass=(t,a,b)=>{const i=S(t,a,a+.75,E.expo),o=S(t,b-.22,b+.06,E.in);return{z:(1-i)*-1500+o*1500,b:(1-i)*16+o*22,o:clamp(i*2.4)*(1-clamp((o-.45)/.55)),i,out:o}}
+
+/* Backdrop: slow lights, tinted by the scene. */
+const blobs=[[1700,.8],[1500,.7],[1300,.65]].map(([s,o])=>$('div',`width:${s}px;height:${s}px;margin:${-s/2}px;opacity:${o}`,bg,'blob'))
+const tint=(c)=>`radial-gradient(circle,rgba(${c.map(Math.round)},.62),rgba(${c.map(Math.round)},.2) 38%,rgba(${c.map(Math.round)},0) 70%)`
+const A=[18,70,190],B=[10,120,150],C=[70,50,190]
+const drawBg=t=>{const lum=K(t,[[0,.0],[3,.45],[5.4,.35],[6.2,0],[6.98,0],[7.05,1.25,E.lin],[8,1],[31,1],[31.5,.7],[34.6,.45],[34.98,.2],[35.05,1.3,E.lin],[36.5,.95],[41,.8]])
+  const v=K(t,[[20.8,0],[21.2,1],[23.8,1],[24.2,0]]);const cs=[mix(A,[80,40,200],v),mix(B,[40,60,190],v),mix(C,[120,40,170],v)]
+  const p=[[420+200*Math.sin(t*.31),300+90*Math.cos(t*.4)],[1560+140*Math.cos(t*.27),820+80*Math.sin(t*.37)],[1100+240*Math.sin(t*.22+2),120+110*Math.cos(t*.29)]]
+  blobs.forEach((b,i)=>{b.style.background=tint(cs[i]);b.style.transform=`translate(${p[i][0]}px,${p[i][1]}px)`});bg.style.opacity=clamp(lum);bg.style.filter=lum>1?`brightness(${lum})`:'none'}
+
+/* The mark: the icon's own shapes, extruded. */
+let marks=0
+const mark=(rig,size)=>{const q=++marks,poly=(v,f,id='')=>`<polygon points="${v.map(q=>`${50+q[0]*36},${54+q[1]*36}`)}" fill="${f}" ${id}/>`,mir=v=>v.map(q=>[-q[0],q[1]]),both=(v,f,id)=>poly(v,f,id)+poly(mir(v),f,id)
+  const notch='18,0 100,0 100,82 82,100 0,100 0,18',root=$('div','',rig,'p3'),svg=(z,inner)=>{const e=$('div',`left:${-size/2}px;top:${-size/2}px;transform:translateZ(${z}px)`,root,'p3');e.innerHTML=`<svg width="${size}" height="${size}" viewBox="0 0 100 100"><defs><linearGradient id="g${q}" x2="0" y2="1"><stop stop-color="#5CC6F5"/><stop offset="1" stop-color="#1E5BD8"/></linearGradient><linearGradient id="w${q}" x2=".3" y2="1"><stop stop-color="#fff"/><stop offset="1" stop-color="#cfe2f7"/></linearGradient><linearGradient id="e${q}" x2="0" y2="1"><stop stop-color="#d8f4ff"/><stop offset=".5" stop-color="#5CC6F5"/></linearGradient></defs>${inner}</svg>`;return e}
+  const D=size*.13,body=[];for(let i=0;i<22;i++)body.push(svg(-D+D*i/22,`<polygon points="${notch}" fill="${i<2||i>19?'#7fd4ff':`hsl(${216+i*.2},78%,${26+i*.7}%)`}"/>`))
+  body.push(svg(0,`<polygon points="${notch}" fill="url(#g${q})"/><polygon points="${notch}" fill="none" stroke="#bdeaff" stroke-width=".7" stroke-opacity=".8"/>`))
+  const ear=[[-.9,-.1],[-.76,-1.08],[-.22,-.56]],head=[[-.6,-.58],[.6,-.58],[.92,-.08],[.74,.44],[0,1.02],[-.74,.44],[-.92,-.08]],H=size*.05
+  for(let i=0;i<9;i++)body.push(svg(H*i/9,both(ear,'#7fa6d6')+poly(head,'#7fa6d6')))
+  const dark=f=>both([[-.7,-.36],[-.68,-.82],[-.42,-.55]],f)+`<clipPath id="h${q}">${poly(head,'#000')}</clipPath><g clip-path="url(#h${q})">${both([[-1,.12],[-.8,.22],[-.96,.3]],f)}</g>`+both([[-.22,-.27],[-.6,-.43],[-.62,-.36],[-.24,-.21]],f)+poly([[0,-.52],[.09,-.24],[0,-.06],[-.09,-.24]],f)+poly([[-.16,.4],[.16,.4],[0,.6]],f)
+  body.push(svg(H,both(ear,`url(#w${q})`)+poly(head,`url(#w${q})`)+dark('#2f7be0')+both([[-.62,-.06],[-.44,-.21],[-.18,-.12],[-.36,.01]],'#2f7be0')))
+  const eye=[[-.62,-.06],[-.44,-.21],[-.18,-.12],[-.36,.01]],glow=svg(H+2,both(eye,'#4fc3ff')),eyes=svg(H+3,both(eye,`url(#e${q})`));glow.style.filter=`blur(${size*.022}px)`
+  const gloss=svg(H+4,`<clipPath id="n${q}"><polygon points="${notch}"/></clipPath><g clip-path="url(#n${q})"><rect class="gl" x="-40" y="-20" width="22" height="150" fill="#fff" opacity=".35" transform="skewX(-20)"/></g>`),gl=gloss.querySelector('.gl')
+  return{root,set:(solid,eye,sweep=0)=>{body.forEach(b=>b.style.opacity=solid);body[0].parentNode;eyes.style.opacity=glow.style.opacity=eye;gl.setAttribute('x',-40+sweep*230);gloss.style.opacity=solid}}}
+const ring=(rig,c='#8fd6ff')=>{const e=$('div',`left:-500px;top:-500px;width:1000px;height:1000px;border-radius:50%;border:5px solid ${c};box-shadow:0 0 60px ${c},inset 0 0 60px ${c}`,rig,'p3');return(t,a,d=.9,s=2.6)=>{const u=clamp((t-a)/d);e.style.display=u>0&&u<1?'':'none';e.style.transform=`scale(${.05+s*E.out(u)})`;e.style.opacity=(1-u)**2}}
+
+/* 0 - 7: ten players, a rift, the dark, two eyes. */
+scene(0,7.02,el=>{const rig=$('div','',el,'rig'),names=['Garen','LeeSin','Ahri','Jinx','Thresh','Aatrox','Warwick','Vladimir','Caitlyn','Soraka']
+  const cards=names.map((n,i)=>{const e=$('div',`left:-131px;top:-238px;width:262px;height:476px;border-radius:18px;overflow:hidden;background:url(a2/load/${n}.jpg) center/cover;box-shadow:0 40px 90px #000c`,rig,'p3');const sh=$('div','position:absolute;inset:0;background:linear-gradient(180deg,#0000 40%,#02050ce0),'+(i<5?'linear-gradient(#1d5cff40,#1d5cff40)':'linear-gradient(#ff3d4a3d,#ff3d4a3d)')+`;box-shadow:inset 0 0 0 2px ${i<5?'#6fb2ff88':'#ff8a8a88'};border-radius:18px`,e);return e})
+  const rift=$('div','left:-1300px;top:-4px;width:2600px;height:8px;background:linear-gradient(90deg,#fff0,#bfe6ff 25%,#fff 50%,#bfe6ff 75%,#fff0);box-shadow:0 0 30px #6fc4ff,0 0 110px #2f86ff',rig,'p3')
+  const halo=$('div','left:-1300px;top:-330px;width:2600px;height:660px;background:radial-gradient(ellipse,#58b2ff66,#2f7bff22 40%,#0000 68%)',rig,'p3')
+  const c1=cap(el,'Dix joueurs.',0,478,128,'','center'),c2=cap(el,'Une faille.',0,478,128,'','center'),c3=cap(el,'Tout se décide',0,420,120,'','center'),c4=cap(el,'avant le premier sbire.',0,548,120,'b','center')
+  const eyesRig=$('div','',el,'rig'),m=mark(eyesRig,470)
+  return t=>{const split=S(t,1.75,2.3,E.expo),away=S(t,2.75,5.3,E.sine),suck=S(t,5.3,5.85,E.in)
+    T3(rig,0,0,-760-300*away+K(t,[[0,-260],[2.7,60,E.sine]]),10-6*away,K(t,[[0,-16],[5.5,13,E.sine]]),0,1-suck*.98)
+    cards.forEach((e,i)=>{const s=i<5?-1:1,k=i%5-2,a=.32+(i<5?i:9-i+5)*.085,u=S(t,a,a+.6,E.expo),x=k*318,y=s*(345+60*split+60*away)
+      T3(e,x,y,-Math.abs(k)*-46+(1-u)*700,-s*(8+16*split),-k*7+(1-u)*80,s*split*k*1.6);e.style.opacity=u*K(t,[[1.55,.92],[1.8,.5],[2.7,.62],[3.6,.2],[5.3,.13]]);})
+    const r=S(t,1.72,2.1,E.expo)*(1-S(t,2.9,4.2,E.sine));rift.style.transform=`translate3d(0,${K(t,[[1.72,150],[4,130]])}px,60px) rotateZ(-3deg) scaleX(${r}) scaleY(${1+3*(1-S(t,1.72,2.3))})`;halo.style.transform=`translate3d(0,140px,-80px) rotateZ(-3deg) scaleX(${r})`;halo.style.opacity=r*(.75+.25*Math.sin(t*23));rift.style.opacity=clamp(r*1.5)
+    rig.style.opacity=1-suck
+    c1(t,.45,1.5);c2(t,1.72,2.6);c3(t,2.95,5.3);c4(t,4.25,5.35)
+    const o=S(t,5.95,6.25,E.expo),blink=t>6.55&&t<6.64?.1:1;T3(eyesRig,0,0,K(t,[[5.9,-300],[7,120,E.in]]),0,0,0);m.set(0,o*blink);eyesRig.style.display=t>5.85?'':'none'}})
+
+/* 7 - 9: the mark lands on the drop. */
+scene(7,9.12,el=>{const rig=$('div','',el,'rig'),m=mark(rig,430),r1=ring(rig),r2=ring(rig,'#3f86ff'),w=cap(el,'Blue',0,742,190,'','center'),s=small(el,'Le compagnon League of Legends',0,972,40,1)
+  return t=>{const u=S(t,7,7.9,E.expo),o=S(t,8.72,9.1,E.in);T3(rig,0,-120,K(t,[[7,900],[7.55,0,E.expo],[8.72,60,E.lin],[9.1,1750,E.in]]),-6*(1-u)+4*Math.sin(t*1.7),K(t,[[7,-62],[8,-12,E.expo],[9.1,14,E.lin]]),(1-u)*-14);m.set(1,.9,S(t,7.7,8.5,E.sine));r1(t,7.0);r2(t,7.12,1.2,3.4)
+    w(t,7.25,8.72,.05);s(t,7.6,8.68);el.style.opacity=1-S(t,9,9.12,E.lin);blur(rig,o*14)}})
+
+/* 9 - 13: champion select. Close on the runes, then the whole window for the click. */
+scene(8.95,13.06,el=>{const rig=$('div','',el,'rig'),w=win(rig,'select.webp'),rows=[[30,193,346,31],[30,228,346,32],[30,297,346,34]].map(r=>w.pop(...r,9)),btn=[[606,125,90,33],[702,125,90,33],[798,125,90,33]].map(r=>w.pop(...r,16.5)),head=w.pop(24,108,972,66,14)
+  const words=['Tes runes.','Tes sorts.','Ton build.'].map((s,i)=>cap(el,s,120,318+i*150,136,i==2?'b':'')),k1=cap(el,'Importés',110,410,132),k2=cap(el,'en un clic.',110,546,132,'b')
+  const cur=$('div','z-index:9',w.el,'p3');cur.innerHTML='<svg width="64" height="64" viewBox="0 0 24 24"><path d="M4 2l14 9.5-6.3 1.2L8.4 19z" fill="#fff" stroke="#0b1530" stroke-width="1.3" stroke-linejoin="round"/></svg>';const rp=ring(w.el,'#9fdcff')
+  return t=>{const p=pass(t,9,13),b=S(t,11.2,12,E.io)
+    // Blue's pixel (202, 260) sits at the frame's right third, then the whole window does.
+    const s=mix(1.75,.92,b),fx=mix(202-510,0,b)*1.5,fy=mix(262-340,0,b)*1.5,ry=K(t,[[9,-34],[11.2,-22,E.sine],[12.2,-19],[13,-15,E.lin]]),rx=K(t,[[9,14],[11.2,7,E.sine],[13,6]])
+    T3(rig,mix(440,415,b),mix(10,0,b),p.z*.8-120*(1-b),rx,ry,mix(1.5,0,b),1);w.el.style.transform=`scale(${s}) translate(${-fx}px,${-fy}px)`
+    w.sheen(S(t,11.7,12.7,E.sine));const at=[9.34,9.94,10.74]
+    rows.forEach((f,i)=>{const u=S(t,at[i]-.05,at[i]+.4,E.back)*(1-S(t,11.1,11.45,E.io));f(70*u,u*(1-S(t,at[i]+.3,at[i]+.9)*.6),1+.05*u)})
+    const h=S(t,11.35,11.8,E.back);head(46*h,0,1);const hits=[12,12.12,12.24];btn.forEach((f,i)=>{const g=S(t,hits[i],hits[i]+.12)*(1-S(t,hits[i]+.5,hits[i]+1.1)*.55);f(h>0?46*h+26*S(t,hits[i],hits[i]+.3,E.back)+2:0,g,1-.08*S(t,hits[i]-.06,hits[i],E.lin)*(1-S(t,hits[i],hits[i]+.2)))})
+    const cu=S(t,11.35,11.98,E.io);cur.style.display=t>11.35?'':'none';cur.style.transform=`translate3d(${mix(1300,968,cu)}px,${mix(720,216,cu)}px,130px) scale(${1-.18*S(t,11.95,12.0,E.lin)*(1-S(t,12.02,12.2))})`
+    if(t>=12){const e=rp;e(t,12,.8,.55);w.el.lastChild.style.marginLeft='980px';w.el.lastChild.style.marginTop='212px'}else rp(0,1)
+    words.forEach((c,i)=>c(t,at[i],11.15));k1(t,11.42,12.8);k2(t,11.86,12.8);el.style.opacity=p.o;blur(rig,p.b)}})
+
+/* 13 - 17: in game, the panel that stays. Real renders, one per level. */
+scene(12.95,17.06,el=>{const back=$('div',`left:-96px;top:-83px;width:2112px;height:1246px;background:${img('bg-Jinx.jpg')}`,el,'p3'),rig=$('div','',el,'rig'),box=$('div','left:-388px;top:-387px;width:777px;height:774px;border-radius:58px;box-shadow:0 60px 140px #000c,0 0 0 1.5px #a9cdff40,0 0 110px #2f7bff38;background:#0c1322cc',rig,'p3')
+  const lv=[...Array(9)].map((_,i)=>$('div',`position:absolute;inset:0;background:${img(`level${i+1}.png`)}`,box)),dim=$('div','position:absolute;left:0;right:0;top:0;height:384px;background:#0b1220;border-radius:58px 58px 0 0',box)
+  const keys=[];[[424,3],[546,4],[666,6]].forEach(([y,n],r)=>{for(let i=0;i<n;i++)keys.push([r,i,$('div',`left:${29+i*75}px;top:${y-1}px;width:62px;height:62px;border-radius:13px;background:${img('level9.png')} ${-29-i*75}px ${1-y}px`,box,'p3')])})
+  const a1=cap(el,'L’ordre de tes',110,398,112),a2=cap(el,'compétences.',110,520,128,'b'),b1=cap(el,'Trois combos.',110,398,128),b2=cap(el,'Toujours là.',110,540,128,'b')
+  return t=>{const p=pass(t,13,17),c=S(t,15.2,15.9,E.io);T3(back,-30*(t-13),0,0,0,0,0,1.06+.025*(t-13));back.style.opacity=S(t,13,13.4)*(1-p.out)
+    T3(rig,K(t,[[13,500],[17,430,E.lin]]),mix(0,-205,c),p.z*.8+mix(-40,190,c),mix(7,-3,c),K(t,[[13,-30],[15.2,-17,E.sine],[17,-23,E.sine]]),mix(1,-1,c));box.style.transformStyle='preserve-3d'
+    const l=clamp(Math.floor((t-13.35)/.25),0,8);lv.forEach((e,i)=>e.style.opacity=i==l?1:0);dim.style.opacity=.72*c
+    const start=[15.44,15.94,16.44];keys.forEach(([r,i,e])=>{const a=start[r]+i*.085,u=S(t,a,a+.16,E.back)*(1-S(t,a+.2,a+.65)*.62);e.style.transform=`translateZ(${95*u}px) scale(${1+.16*u})`;e.style.boxShadow=`0 ${40*u}px ${50*u}px #000b,0 0 ${46*u}px rgba(110,195,255,${u})`;e.style.display=u>.01?'':'none'})
+    a1(t,13.35,15.2);a2(t,13.75,15.2);b1(t,15.4,16.75);b2(t,16.0,16.75);el.style.opacity=p.o;blur(rig,p.b)}})
+
+/* 17 - 21: the shop follows the purchases, one flip per purchase. */
+scene(16.95,21.06,el=>{const back=$('div',`left:-96px;top:-83px;width:2112px;height:1246px;background:${img('bg-Caitlyn.jpg')}`,el,'p3'),rig=$('div','',el,'rig')
+  const part=(n,x,y,w,h,k,top)=>$('div',`left:${-w*k/2}px;top:${top}px;width:${w*k}px;height:${h*k}px;border-radius:${15*k}px;background:${img(`shop${n}.webp`)} ${-x*k}px ${-y*k}px/${1020*k}px ${680*k}px,#0c1426;box-shadow:0 50px 110px #000c,0 0 0 1.5px #a9cdff48;transform-origin:50% 0`,rig,'p3')
+  const cards=[0,1,2,3].map(n=>[part(n,28,157,476,53,2.35,-190),part(n,24,280,480,172,2.35,-20)]),r=ring(rig)
+  const c1=cap(el,'Tu changes de plan ?',0,104,120,'','center'),c2=cap(el,'Blue s’adapte à chaque achat.',0,104,120,'b','center')
+  const at=[17,17.75,18.5,19.5]
+  return t=>{const p=pass(t,17,21);T3(back,-24*(t-17),0,0,0,0,0,1.06+.02*(t-17));back.style.opacity=S(t,17,17.4)*(1-p.out)
+    T3(rig,0,96,p.z*.8+30*(t-17),K(t,[[17,16],[21,7,E.sine]]),K(t,[[17,16],[21,-15,E.sine]]),0)
+    cards.forEach(([a,b],i)=>{const u=i?S(t,at[i]-.02,at[i]+.5,E.back):1,o=i<3?S(t,at[i+1]-.12,at[i+1]+.14,E.in):0,v=S(t,at[i]+.1,at[i]+.62,E.back)
+      const on=t>=at[i]-.03&&o<.98;a.style.display=b.style.display=on?'':'none';a.style.transform=`translateZ(${40*Math.sin(Math.PI*clamp(u))}px) rotateX(${(1-u)*-80}deg)`;a.style.opacity=(i?S(t,at[i]-.02,at[i]+.12,E.lin):1)*(1-o);b.style.transform=`translateZ(${-6-160*o}px) rotateX(${i?(1-v)*-78:0}deg)`;b.style.opacity=(i?S(t,at[i]+.1,at[i]+.25,E.lin):1)*(1-o)
+      const g=1-S(t,at[i],at[i]+.9);a.style.boxShadow=`0 50px 110px #000c,0 0 0 1.5px rgba(160,205,255,${.3+.6*g}),0 0 ${80*g}px rgba(70,150,255,${g})`})
+    r(t,18.5,.8,1.5);c1(t,17.1,18.05,.015);c2(t,18.25,20.7,.013);el.style.opacity=p.o;blur(rig,p.b)}})
+
+/* 21 - 24: the objective. An abstract map, the team already on its way. */
+scene(20.95,24.06,el=>{const rig=$('div','',el,'rig'),map=$('div','left:-600px;top:-600px;width:1200px;height:1200px',rig,'p3')
+  map.innerHTML=`<svg width="1200" height="1200" viewBox="0 0 1200 1200" fill="none"><defs><radialGradient id="m"><stop stop-color="#3b2a86" stop-opacity=".75"/><stop offset="1" stop-color="#0c1030" stop-opacity=".25"/></radialGradient></defs><rect x="20" y="20" width="1160" height="1160" rx="90" fill="url(#m)" stroke="#b79cff" stroke-opacity=".55" stroke-width="3"/>${[...Array(11)].map((_,i)=>`<path d="M${120+i*96} 20V1180M20 ${120+i*96}H1180" stroke="#a58bff" stroke-opacity=".09" stroke-width="2"/>`).join('')}<path d="M110 1090V190Q110 110 190 110H1090M110 1090H1010Q1090 1090 1090 1010V110M110 1090L1090 110" stroke="#cdbcff" stroke-opacity=".32" stroke-width="26" stroke-linecap="round"/><path d="M150 210Q420 420 600 600T1050 1000" stroke="#5fb6ff" stroke-opacity=".5" stroke-width="44" stroke-linecap="round"/></svg>`
+  const pit=[820,790],ping=[0,1,2].map(()=>$('div',`position:absolute;left:${pit[0]-150}px;top:${pit[1]-150}px;width:300px;height:300px;border-radius:50%;border:6px solid #c9b0ff;box-shadow:0 0 50px #9a6bff`,map))
+  const beam=$('div',`left:${pit[0]-70}px;top:${pit[1]-620}px;width:140px;height:620px;transform-origin:50% 100%;background:linear-gradient(0deg,#c4a6ffcc,#8d63ff33 55%,#0000);filter:blur(10px)`,map,'p3')
+  const mates=[[180,980],[330,560],[560,760],[980,1090],[760,1090]].map(([x,y])=>({x,y,e:$('div','left:-22px;top:-22px;width:44px;height:44px;border-radius:50%;background:#7fd0ff;border:5px solid #fff;box-shadow:0 0 40px #3fa2ff',map,'p3')}))
+  map.style.transformStyle='preserve-3d'
+  const note=$('div',`left:1098px;top:150px;width:720px;height:144px;transform-origin:100% 0;border-radius:38px;background:${img('notices.png')} 0 0/720px auto;box-shadow:0 50px 110px #000c,0 0 90px #8d63ff55`,el,'p3')
+  const clock=$('div','left:96px;top:300px;font-size:330px;font-weight:300;letter-spacing:-.05em;font-variant-numeric:tabular-nums;line-height:1;background:linear-gradient(180deg,#fff 20%,#b79cff);-webkit-background-clip:text;color:transparent;padding-right:40px',el,'p3'),c=cap(el,'Tu es déjà placé.',108,700,118,'r')
+  return t=>{const p=pass(t,21,24);T3(rig,440,110,-360+p.z*.7,K(t,[[21,66],[24,55,E.sine]]),0,K(t,[[21,34],[24,52,E.sine]]))
+    ping.forEach((e,i)=>{const u=((t-21+i/3)%1);e.style.transform=`scale(${.1+1.15*u})`;e.style.opacity=1-u});beam.style.transform=`rotateX(-90deg) scaleY(${S(t,21.1,21.8,E.expo)})`;beam.style.opacity=.75+.25*Math.sin(t*9)
+    mates.forEach((m,i)=>{const u=S(t,21.35+i*.07,22.9+i*.05,E.io),a=i*1.256+.4;m.e.style.transform=`translate3d(${mix(m.x,pit[0]+105*Math.cos(a),u)}px,${mix(m.y,pit[1]+105*Math.sin(a),u)}px,14px)`})
+    const n=S(t,21.05,21.6,E.back),q=S(t,23.75,24,E.in);T3(note,(1-n)*860+q*900,0,0,0,0,0,1);const s=60-Math.floor((t-21)/.5)%60;clock.textContent=s==60?'1:00':'0:'+s;const k=1-((t-21)/.5%1);clock.style.transform=`translateX(${(1-S(t,21,21.5,E.expo))*-700}px) scale(${1+.025*k**3})`;clock.style.transformOrigin='0 60%'
+    c(t,22.35,23.75);el.style.opacity=p.o;blur(rig,p.b)}})
+
+/* 24 - 27: Tab. */
+scene(23.95,27.06,el=>{const back=$('div',`left:-96px;top:-83px;width:2112px;height:1246px;background:${img('bg-Aatrox.jpg')}`,el,'p3'),rig=$('div','',el,'rig'),kr=$('div','',el,'rig')
+  const cells=[],team=[-1,1].map(d=>$('div','',rig,'p3'));for(let r=0;r<2;r++)for(let i=0;i<5;i++)cells.push([r,i,$('div',`left:-292px;top:${-350+i*146}px;width:584px;height:135px;border-radius:26px;background:${img('board.png')} ${-(60+690*i)*.869}px ${-(30+174*r)*.869}px/${3522*.869}px auto,#121b2cee;box-shadow:0 30px 60px #000b,inset 0 0 0 1.5px ${r?'#ff8a8a66':'#7fb8ff77'}`,team[r],'p3')])
+  const key=[];for(let i=0;i<16;i++)key.push($('div',`left:-150px;top:-105px;width:300px;height:210px;border-radius:34px;background:${i==15?'linear-gradient(160deg,#2a3a5c,#141d33)':`hsl(220,45%,${7+i*.7}%)`};transform:translateZ(${i*5}px);${i==15?'box-shadow:inset 0 0 0 2px #a9cdff77,inset 0 10px 30px #8fc4ff33;font-size:78px;font-weight:500;display:flex;align-items:center;justify-content:center':''}`,kr,'p3'));key[15].textContent='Tab'
+  const c1=cap(el,'Une touche.',0,120,128,'','center'),c2=cap(el,'Tu sais qui tu affrontes.',0,120,128,'b','center'),r1=ring(kr)
+  return t=>{const p=pass(t,24,27),press=S(t,24.42,24.5,E.lin)*(1-S(t,24.55,24.8)),up=S(t,24.5,25.1,E.io);T3(back,-24*(t-24),0,0,0,0,0,1.06+.02*(t-24));back.style.opacity=S(t,24,24.4)*(1-p.out)
+    T3(kr,0,mix(110,150,up),mix(0,-330,up)+p.z*.6,mix(46,40,up),0,mix(-18,0,up)+K(t,[[25,0],[27,-8,E.sine]]),1.25*(1-.16*press));key.forEach((e,i)=>e.style.transform=`translateZ(${i*5*(1-.55*press)}px)`);key[15].style.color=`rgba(255,255,255,${.75+.25*press})`;key[15].style.textShadow=`0 0 ${30+60*press}px #6fc0ff`;r1(t,24.5,.8,1.6)
+    T3(rig,0,130,mix(-420,-60,S(t,24.5,25.3))+K(t,[[24.5,0],[27,50,E.lin]])+p.out*1200,K(t,[[24.5,8],[27,2,E.sine]]),K(t,[[24.5,-6],[27,6,E.sine]]),0);team.forEach((e,r)=>T3(e,(r?1:-1)*590,0,0,0,(r?-1:1)*24))
+    cells.forEach(([r,i,e])=>{const a=24.52+i*.06+r*.12,u=S(t,a,a+.7,E.expo),f=S(t,25.45+i*.1,25.7+i*.1)*(1-S(t,25.75+i*.1,26.4+i*.1))*r;e.style.transform=`translate3d(${(1-u)*(r?-560:560)}px,${(1-u)*(300-i*146)}px,${(1-u)*-500+80*f}px) rotateY(${(1-u)*(r?-80:80)}deg)`;e.style.opacity=u;e.style.filter=f>.02?`brightness(${1+.45*f})`:'none'})
+    c1(t,24.2,25.05);c2(t,25.25,26.75,.014);el.style.opacity=p.o;blur(rig,p.b);blur(kr,p.b)}})
+
+/* 27 - 31: after the game. The profile, then what to work on. */
+scene(26.95,31.06,el=>{const r1=$('div','',el,'rig'),r2=$('div','',el,'rig'),w=win(r1,'profile.webp'),h=win(r2,'home.webp'),ban=w.pop(24,108,972,140,14),lp=w.pop(24,260,972,150,14),mains=[24,352,680].map(x=>h.pop(x,488,316,177,14)),shade=$('div','position:absolute;inset:0;border-radius:26px;background:#060b18',h.el),foc=h.pop(680,146,316,126,14)
+  const c1=cap(el,'Et après',110,400,140),c2=cap(el,'la partie ?',110,552,140,'b'),c3=cap(el,'Tu sais quoi',110,400,128),c4=cap(el,'travailler.',110,540,150,'b')
+  return t=>{const p=pass(t,27,31),x=S(t,28.62,29.12,E.io);T3(r1,mix(470,-900,x),20,p.z*.8-90-500*x,K(t,[[27,14],[29,6,E.sine]]),K(t,[[27,-32],[28.6,-22,E.sine],[29.1,40]]),0,.98);r1.style.opacity=1-x;r1.style.display=x<1?'':'none'
+    ban(64*S(t,27.3,27.9,E.back),.35*S(t,27.3,27.6)*(1-S(t,27.8,28.4)));lp(40*S(t,27.55,28.1,E.back),.5*S(t,27.55,27.8)*(1-S(t,28,28.6)));w.sheen(S(t,27.3,28.5,E.sine))
+    const z=S(t,29.45,30.2,E.io),s=mix(1,1.5,z);shade.style.opacity=.86*z;r2.style.display=x>0?'':'none';r2.style.opacity=S(x,.2,.8,E.lin);T3(r2,mix(1700,mix(480,440,z),x),mix(20,0,z),-140+p.out*1300,mix(8,4,z),mix(-50,K(t,[[29,-24],[31,-14,E.sine]]),x),0);h.el.style.transform=`scale(${s}) translate(${-z*(838-510)*1.5}px,${-z*(225-340)*1.5}px)`
+    mains.forEach((f,i)=>f(54*S(t,28.95+i*.09,29.4+i*.09,E.back)*(1-.6*z),.3*(1-z)));const g=S(t,29.7,30.1,E.back);foc(90*g,g*(.75+.25*Math.sin(t*8)),1+.04*g)
+    c1(t,27.2,28.55);c2(t,27.55,28.55);c3(t,28.75,30.75);c4(t,29.3,30.75);el.style.opacity=p.o;blur(r1,p.b+10*x);blur(r2,p.out*20+10*(1-x))}})
+
+/* 31 - 35: the breakdown. Every page on a curved wall, three words. */
+scene(30.95,35.02,el=>{const rig=$('div','',el,'rig'),L=['1-select','2-live','3-champions','4-champion','5-tiers','6-items','7-profile','10-friends','22-game-detail','26-home','17-search'],tiles=[]
+  for(let r=0;r<3;r++)for(let i=0;i<9;i++){const n=L[(i*2+r*3)%11],lt=(i+r*2)%4==1;tiles.push([r-1,i-4,$('div',`left:-330px;top:-220px;width:660px;height:440px;border-radius:14px;background:${img((lt?'l-':'w-')+n+'.webp')} 0 0/100% 100%;box-shadow:0 0 0 1px #a9cdff33`,rig,'p3')])}
+  const veil=$('div','background:radial-gradient(ellipse 62% 46% at 50% 50%,#04070ff2,#04070fcc 45%,#04070f55 100%)',el,'full'),W=[['Gratuit.','Sans pub, sans compte',31.2,32.05],['Léger.','2 Mo à télécharger, 40 Mo de mémoire',32.2,33.05],['Open source.','Licence MIT, code public sur GitHub',33.2,34.5]].map(([a,b,s,e],i)=>[cap(el,a,0,418,190,i==2?'b':'','center'),small(el,b,0,660,44,1),s,e])
+  return t=>{const p=S(t,31,31.9,E.expo),o=S(t,34.35,34.98,E.in);T3(rig,0,0,K(t,[[31,900],[32,-260,E.expo],[34.4,-640,E.sine],[35,1500,E.in]]),4*Math.sin(t*.7),K(t,[[31,-26],[34.6,17,E.sine]]),K(t,[[31,5],[34.6,-4,E.sine]]))
+    tiles.forEach(([r,i,e])=>{const a=i*21*Math.PI/180,R=1900;e.style.transform=`translate3d(${R*Math.sin(a)}px,${r*478+Math.sin(t*1.1+i+r)*7}px,${-R*Math.cos(a)+300}px) rotateY(${-i*21}deg)`;e.style.opacity=.95*S(t,31+Math.abs(i)*.05,31.4+Math.abs(i)*.05)})
+    W.forEach(([c,s,a,b])=>{c(t,a,b,.03);s(t,a+.18,b)});veil.style.opacity=S(t,31,31.6);el.style.opacity=1-o;blur(rig,1.4+o*20+(1-p)*12)}})
+
+/* 35 - 41: the mark again, and where to get it. */
+scene(35,41.1,el=>{const rig=$('div','',el,'rig'),m=mark(rig,390),r1=ring(rig),r2=ring(rig,'#3f86ff'),w=cap(el,'Blue',0,600,190,'','center'),j=cap(el,'Joue mieux.',0,806,92,'b','center'),u=small(el,'Gratuit pour Windows  ·  github.com/p3sko/Blue',0,938,42,1),l=small(el,'Blue n’est pas approuvé par Riot Games. League of Legends est une marque de Riot Games, Inc.',0,1030,21,1)
+  return t=>{const v=S(t,35,36,E.expo);T3(rig,0,-212,K(t,[[35,1000],[35.6,0,E.expo],[41,70,E.lin]]),4*Math.sin(t*1.1),K(t,[[35,70],[36.2,-10,E.expo],[41,12,E.sine]]),(1-v)*12);m.set(1,.92,S(t,36.3,37.3,E.sine)+0);r1(t,35);r2(t,35.14,1.3,3.6);w(t,35.3,1e9,.05);j(t,36.35,1e9,.03);u(t,37.3);l(t,38)}})
+
+/* Dust: near specks are big and soft. Everything bursts outward on the two hits. */
+const g=dust.getContext('2d'),sp=[...Array(150)].map(()=>({x:rnd()*2-1,y:rnd()*2-1,z:.15+rnd()*1.6,s:rnd(),h:rnd()})),spr=$('canvas');spr.width=spr.height=64;{const c=spr.getContext('2d'),r=c.createRadialGradient(32,32,0,32,32,32);r.addColorStop(0,'rgba(200,230,255,1)');r.addColorStop(.35,'rgba(110,180,255,.5)');r.addColorStop(1,'rgba(60,120,255,0)');c.fillStyle=r;c.fillRect(0,0,64,64)}
+const drawDust=t=>{g.clearRect(0,0,1920,1080);const lum=K(t,[[0,0],[1,.5],[5.9,.4],[6.2,.12],[7,.12],[7.03,1,E.lin],[41,1]]);const b=[7,35].reduce((s,h)=>s+(t>h?1.1*(1-Math.exp(-(t-h)*2.4)):0),0)
+  for(const p of sp){let z=(p.z-t*.045-b*.35)%1.75;if(z<0)z+=1.75;z+=.12;const x=960+(p.x+.03*Math.sin(t*.6+p.s*9))*900/z,y=540+(p.y+.03*Math.cos(t*.5+p.h*9)-t*.004)*560/z;if(x<-90||x>2010||y<-90||y>1170)continue;const near=clamp((.5-z)/.4),r=(1.6+3.4*p.s)/z+near*26;g.globalAlpha=lum*(.2+.65*p.h)*clamp(z*3)*(1-.72*near)*clamp((1.87-z)*3)*(.75+.25*Math.sin(t*3+p.s*40));g.drawImage(spr,x-r,y-r,2*r,2*r)}
+  for(const h of[7,35]){const u=(t-h)/1.5;if(u<=0||u>=1)continue;for(let i=0;i<90;i++){const p=sp[i],a=p.x*Math.PI,d=(120+900*p.h)*E.out(u)*1.3,r=(3+7*p.s)*(1-u)+1;g.globalAlpha=(1-u)**1.5;g.drawImage(spr,960+Math.cos(a)*d-r*2,(h==7?420:328)+Math.sin(a)*d*.8-r*2,r*4,r*4)}}}
+
+const hits=[[7,1],[12,.25],[13,.3],[17,.3],[18.5,.35],[21,.4],[24.5,.4],[27,.3],[35,1]]
+window.render=t=>{for(const s of scenes){const on=t>=s.from&&t<s.to;s.el.style.display=on?'block':'none';if(on)s.fn(t)}
+  drawBg(t);drawDust(t);let f=0,sh=0;for(const[h,a]of hits){const d=t-h;if(d>=0&&d<1){f=Math.max(f,a*Math.exp(-d*7)*(a==1?1:.42));sh+=a*Math.exp(-d*7)}}
+  flash.style.opacity=f;flash.style.background=t>=20.9&&t<24?'radial-gradient(circle,#e6d8ff,#7a4dff 70%)':'radial-gradient(circle,#f2faff,#3b8dff 75%)'
+  cam.style.transform=sh>.004?`translate(${sh*13*Math.sin(t*71)}px,${sh*11*Math.cos(t*83)}px) scale(${1+sh*.012})`:'none'
+  grain.style.backgroundPosition=`${(Math.floor(t*30)*397)%1920}px ${(Math.floor(t*30)*211)%1080}px`;black.style.opacity=Math.max(1-S(t,0,.5,E.lin),S(t,40.2,41,E.sine))}
+window.ready=(async()=>{await document.fonts.load('500 40px O');await document.fonts.load('300 40px O');await document.fonts.load('400 40px O');const u=new Set([...document.querySelectorAll('*')].flatMap(e=>[...(e.style.backgroundImage||'').matchAll(/url\("?([^")]+)/g)].map(m=>m[1])));await Promise.all([...u].map(s=>new Promise((r,x)=>{const i=new Image;i.onload=()=>i.decode().then(r,r);i.onerror=()=>x(new Error(s));i.src=s;(window.keep??=[]).push(i)})));return u.size})()
+</script>

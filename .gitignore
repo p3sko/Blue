@@ -12,6 +12,7 @@ video/shots/
 video/logo/
 video/assets/
 video/audio/
+video/a2/
 video/preview/
 video/*.mp4
 video/*.ecproj

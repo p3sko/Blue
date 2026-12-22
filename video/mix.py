@@ -1,45 +1,53 @@
-"""Audio mix for the trailer with ffmpeg: music (opening hit, then the drop on the logo at 3.8 s), voice-over from 1 s,
-music ducked under the voice, impacts, whooshes on cuts, glitches on key words. Then muxed with the video."""
+"""The trailer's sound: each line of the voice on its picture, the music lined up so its drop falls at 7.0 s and its last hit
+at 35.0 s, effects on the cuts.  mix.py [picture.mp4 out.mp4]"""
 import os, subprocess, sys
-
+import numpy as np
 V = os.path.dirname(os.path.abspath(__file__)).replace("\\", "/") + "/"
-DUR = 39.0
-impacts = [3.8, 33.44]
-whooshes = [6.3, 13.1, 17.3, 21.35, 25.6, 26.44, 27.24, 28.68]
-glitches = [8.0, 8.68, 9.32, 11.45, 15.44, 16.28, 29.4, 30.24, 31.04]
+SR, DUR = 48000, 41.0
+def load(f):
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", V + f, "-ac", "2", "-ar", str(SR), "-f", "f32le", "-"], capture_output=True, check=True).stdout
+    return np.frombuffer(raw, np.float32).reshape(-1, 2).astype(float)
+N = int(DUR * SR)
+music, voice, fx = (np.zeros((N, 2)) for _ in range(3))
+def smooth(x, sec):
+    k = int(sec * SR); c = np.cumsum(np.pad(x, (k // 2 + 1, k - k // 2 - 1))); return np.append(c[k:] - c[:-k], 0)[:len(x)] / k
+def put(bus, clip, at, gain=1.0, pan=0.0):
+    i = round(at * SR); clip = clip[max(0, -i):]; i = max(0, i); clip = clip[:N - i]
+    bus[i:i + len(clip)] += clip * gain * np.array([1 - max(0, pan), 1 + min(0, pan)])
+def faded(c, a=.01, b=.03):
+    c = c.copy(); n, m = int(a * SR), int(b * SR); c[:n] *= np.linspace(0, 1, n)[:, None]; c[-m:] *= np.linspace(1, 0, m)[:, None]; return c
 
-inputs = ["music.mp3", "vo2.mp3", "impact.mp3", "whoosh1.mp3", "whoosh2.mp3", "glitch1.mp3", "glitch2.mp3"]
-args = ["ffmpeg", "-y", "-v", "error"]
-for f in inputs: args += ["-i", V + "audio/" + f]
-f = []
-f.append("[0:a]asplit=3[m1][m2][m3]")
-f.append("[m1]atrim=0:2.3,asetpts=PTS-STARTPTS,afade=t=out:st=1.5:d=0.8,volume=0.6[musA]")
-# The drop (7.5 s in the file) lands on the logo at 3.8 s.
-# The track goes quiet from 31 s to 35.5 s: the groove runs into that silence under "Tout est là",
-# and the comeback hit (35.5 s in the file) lands on "LÉGER" at 28.68 s.
-f.append("[m2]atrim=7.3:32.4,asetpts=PTS-STARTPTS,volume=0.55,adelay=3600|3600[musB]")
-f.append(f"[m3]atrim=35.45:{35.45 + DUR - 28.63},asetpts=PTS-STARTPTS,afade=t=out:st={36.3 - 28.63}:d=2.7,volume=0.55,adelay=28630|28630[musC]")
-f.append("[musA][musB][musC]amix=inputs=3:normalize=0:duration=longest[mus]")
-f.append("[1:a]adelay=1000|1000,volume=1.15,acompressor=threshold=0.2:ratio=3:attack=5:release=120,asplit=2[vo][vokey]")
-f.append("[vokey]apad[vokey2]")
-f.append("[mus][vokey2]sidechaincompress=threshold=0.04:ratio=6:attack=20:release=350[duck]")
-def scatter(idx, times, vol, label, offset=0.0):
-    names = [f"{label}{i}" for i in range(len(times))]
-    f.append(f"[{idx}:a]asplit={len(times)}" + "".join(f"[{n}s]" for n in names))
-    for n, t in zip(names, times):
-        ms = max(0, int((t + offset) * 1000))
-        f.append(f"[{n}s]adelay={ms}|{ms},volume={vol}[{n}]")
-    return names
-fx = scatter(2, impacts, 0.9, "imp")
-fx += scatter(3, whooshes[0::2], 0.45, "wa", -0.3)
-fx += scatter(4, whooshes[1::2], 0.45, "wb", -0.3)
-fx += scatter(5, glitches[0::2], 0.35, "ga")
-fx += scatter(6, glitches[1::2], 0.35, "gb")
-all_in = ["duck", "vo"] + fx
-f.append("".join(f"[{n}]" for n in all_in) + f"amix=inputs={len(all_in)}:normalize=0:duration=longest,apad=whole_dur={DUR},atrim=0:{DUR},alimiter=limit=0.89,loudnorm=I=-14:TP=-1.5:LRA=11[out]")
-args += ["-filter_complex", ";".join(f), "-map", "[out]", "-ar", "48000", "-c:a", "pcm_s16le", V + "audio/mix.wav"]
-subprocess.run(args, check=True)
-if len(sys.argv) > 1 and sys.argv[1] == "mux":
-    subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", V + "blue_video.mp4", "-i", V + "audio/mix.wav", "-map", "0:v", "-map", "1:a",
-                    "-c:v", "copy", "-c:a", "aac", "-b:a", "256k", "-shortest", "-movflags", "+faststart", V + "Blue_trailer.mp4"], check=True)
-print("ok")
+m = load("a2/m1.mp3"); put(music, faded(m[int(8.969 * SR):], 1.2, 1), 0)
+v = load("a2/r2.mp3")
+# (from, to) in the recording -> second in the trailer
+LINES = [(0, 1.30, .40), (1.55, 2.60, 1.65), (2.74, 5.66, 2.90), (6.08, 7.00, 5.92), (7.22, 10.74, 9.05), (10.84, 14.80, 13.05), (14.93, 15.82, 17.05), (15.87, 17.58, 18.20),
+         (17.60, 20.22, 21.05), (20.26, 22.45, 24.15), (22.50, 25.72, 27.10), (25.76, 26.48, 31.20), (26.55, 27.20, 32.20), (27.29, 28.18, 33.20), (28.29, 28.90, 35.55), (29.00, 29.82, 36.35)]
+for a, b, at in LINES: put(voice, faded(v[int(a * SR):int(b * SR)]), at)
+# A little compression keeps every word above the music.
+env = np.abs(voice).max(1); env = np.sqrt(np.maximum(smooth(env ** 2, .03), 0))
+voice *= np.minimum(1, (np.maximum(env, 1e-6) / .12) ** -.4)[:, None] * 1.9
+
+boom, imp, w1, w2, glass, key = (load(f) for f in ["a2/boom.mp3", "audio/impact.mp3", "audio/whoosh1.mp3", "audio/whoosh2.mp3", "a2/glass.mp3", "a2/key.mp3"])
+for t in (7.0, 35.0): put(fx, boom, t - .02, .8); put(fx, imp, t - .02, .35)
+for i, t in enumerate((9.0, 13.0, 17.0, 21.0, 24.0, 27.0, 28.85, 31.0)): put(fx, (w1, w2)[i % 2], t - (.15, .34)[i % 2], .2, (-.3, .3)[i % 2])
+for t in (1.72, 18.5, 24.5): put(fx, imp, t, .16)
+for i in range(10): put(fx, glass, .40 + i * .085 - .29, .16, (i % 5 - 2) * .25)                                        # the ten cards
+for t in (9.36, 9.96, 10.76, 17.75, 18.5, 19.5, 21.2, 29.8): put(fx, glass, t - .29, .5)                                 # what lifts or flips
+for t in (12.0, 24.46): put(fx, key, t - .15, 1.6)                                                                       # the click, Tab
+for a, n in ((15.44, 3), (15.94, 4), (16.44, 6)):
+    for i in range(n): put(fx, key, a + i * .085 - .14, .55, -.3 + .1 * i)                                                # the combos' keys
+
+# The music steps back while someone speaks.
+g = smooth((np.abs(voice).max(1) > .015).astype(float), .3).clip(0, 1) ** .5
+music *= (.72 * (1 - .52 * g))[:, None]
+# The track's last note fades early: it is held up while the address is on screen.
+t = np.arange(N) / SR; music *= 10 ** (np.interp(t, [35.6, 37.5, 40], [0, 11, 24]) / 20)[:, None]
+mix = music + voice + fx * .8
+mix *= np.clip((DUR - t) / 1.2, 0, 1)[:, None]
+mix = np.tanh(mix * .8)
+for name, bus in (("music", music), ("voice", voice), ("effects", fx * .8)): print(f"{name}: {20 * np.log10(np.sqrt((bus[bus != 0] ** 2).mean())):.1f} dB")
+raw = V + "a2/mix-raw.wav"
+subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "f32le", "-ar", str(SR), "-ac", "2", "-i", "-", raw], input=mix.astype(np.float32).tobytes(), check=True)
+subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", raw, "-af", "loudnorm=I=-14:TP=-1.5:LRA=11", "-ar", str(SR), V + "a2/mix.wav"], check=True)
+if len(sys.argv) == 3:
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", sys.argv[1], "-i", V + "a2/mix.wav", "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", "256k", "-shortest", "-movflags", "+faststart", sys.argv[2]], check=True)
