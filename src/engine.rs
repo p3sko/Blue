@@ -243,7 +243,9 @@ pub fn select_view(d: &Data, cs: &ChampSelect, tier: &str) -> View {
 }
 
 struct Game {
-    announcer: Announcer, coach: Coach, build: Option<Build>, build_tried: bool, seen: u64, logged_me: bool, fetched: std::collections::HashSet<Icon>,
+    announcer: Announcer, coach: Coach, build: Option<Build>,
+    /// Game time of the next try at the build: a network hiccup must not cost the player the whole game's advice.
+    build_retry: f32, seen: u64, logged_me: bool, fetched: std::collections::HashSet<Icon>,
     /// Shop assistant memory: alive last tick, items already announced as affordable, since when the next one is.
     was_dead: bool, finish_said: std::collections::HashSet<u32>, can_finish_since: Option<f32>, last_level: u32, next_sample: f32,
     /// Components already announced as affordable, and since when the current one is.
@@ -283,14 +285,12 @@ pub fn run(s: Shared, cmds: Receiver<Cmd>, voice: Sender<Say>) {
         if let Some(snap) = live().as_ref().and_then(Snapshot::parse) {
             pause = Duration::from_secs(1);
             if game.is_none() { let mut st = lock(&s); st.recent.clear(); st.series.clear(); st.shop = None; }
-            let g = game.get_or_insert_with(|| Game { announcer: Announcer::default(), coach: Coach::default(), build: None, build_tried: false, seen: 0, logged_me: false, fetched: Default::default(), was_dead: false, finish_said: Default::default(), can_finish_since: None, last_level: 0, next_sample: 0. , part_said: Default::default(), can_part_since: None});
+            let g = game.get_or_insert_with(|| Game { announcer: Announcer::default(), coach: Coach::default(), build: None, build_retry: 0., seen: 0, logged_me: false, fetched: Default::default(), was_dead: false, finish_said: Default::default(), can_finish_since: None, last_level: 0, next_sample: 0. , part_said: Default::default(), can_part_since: None});
             let me = snap.my().cloned();
-            if !g.build_tried {
-                g.build_tried = true;
+            if g.build.is_none() && snap.time >= g.build_retry {
+                g.build_retry = snap.time + 30.;
                 // The champion select build is reused when it is the same champion; else the game's own role is asked.
                 let from_select = lock(&s).view.as_ref().and_then(|v| v.build.clone()).filter(|b| me.as_ref().map(|m| b.champ == m.champ).unwrap_or(false));
-                let tier = lock(&s).tier.clone();
-                let _ = tier;
                 let bt_game = { let st = lock(&s); builds::build_tier(st.settings.build_rank, &st.tier) };
                 g.build = from_select.or_else(|| me.as_ref().and_then(|m| if snap.mode == "ARAM" { builds::fetch_aram(&m.champ, &data.version) } else { builds::fetch(&m.champ, &m.position, &bt_game, &data.version) }));
                 // Without a champion select seen (Blue started mid-game), the menu still gets this champion's build.
@@ -376,7 +376,7 @@ pub fn run(s: Shared, cmds: Receiver<Cmd>, voice: Sender<Say>) {
                 // The game just ended: a recap from its last read, and the profile refreshed a minute later (LP, history).
                 let mut st = lock(&s);
                 let recap = st.live.as_ref().and_then(|l| crate::recap::recap(l, &st.tier));
-                st.game_time = None; st.timers.clear(); st.live = None;
+                st.game_time = None; st.timers.clear(); st.live = None; st.view = None; st.undo = None;
                 let ready = recap.is_some();
                 st.recap = recap;
                 drop(st);
@@ -392,6 +392,14 @@ pub fn run(s: Shared, cmds: Receiver<Cmd>, voice: Sender<Say>) {
                 None => set_status(&s, "En attente de League of Legends"),
                 Some(c) => {
                     let phase = c.phase();
+                    // Out of champion select and game: the last selection is over, so the page shows the recap and the mains,
+                    // and the same champion picked again gets its imports again.
+                    if selection_over(&phase) {
+                        let mut st = lock(&s);
+                        if st.view.is_some() { st.view = None; st.undo = None; }
+                        select_key.clear();
+                        imported.clear();
+                    }
                     {
                         if friends_at.map(|t| t.elapsed() >= Duration::from_secs(60)).unwrap_or(true) {
                             friends_at = Some(Instant::now());
@@ -455,6 +463,9 @@ pub fn run(s: Shared, cmds: Receiver<Cmd>, voice: Sender<Say>) {
     }
 }
 
+/// The build of champion select is still needed while the game loads and runs; in any other client phase it is stale.
+fn selection_over(phase: &str) -> bool { !matches!(phase, "ChampSelect" | "GameStart" | "InProgress" | "Reconnect") }
+
 fn info(s: &Shared, voice: &Sender<Say>, text: String) {
     lock(s).info = text.clone();
     notify(s, voice, text, Kind::Info, Vec::new());
@@ -472,4 +483,13 @@ fn import(s: &Shared, c: &Lcu, voice: &Sender<Say>, what: Cmd) {
         Cmd::Undo => { let prev = lock(s).undo.take().flatten(); (c.undo_import(prev), "Import annulé") }
     };
     info(s, voice, match r { Ok(()) => format!("{done} pour {}.", v.champ), Err(e) => format!("Import impossible : {e}.") });
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn selection_ends_with_the_lobby_or_the_end_screen() {
+        for p in ["ChampSelect", "GameStart", "InProgress", "Reconnect"] { assert!(!super::selection_over(p), "{p}"); }
+        for p in ["None", "Lobby", "Matchmaking", "EndOfGame"] { assert!(super::selection_over(p), "{p}"); }
+    }
 }

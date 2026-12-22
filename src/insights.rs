@@ -15,6 +15,9 @@ pub fn role_of(lane: &str, role: &str) -> &'static str {
     }
 }
 
+/// A game on Summoner's Rift (ranked, normal, quickplay, Clash): ARAM and Arena numbers would skew CS, KDA and roles.
+pub fn rift(g: &GameRow) -> bool { matches!(g.queue, 400 | 420 | 430 | 440 | 480 | 490 | 700) }
+
 /// (role, games, wins), most played first; games without a known role are left out.
 pub fn roles(games: &[GameRow]) -> Vec<(&'static str, u32, u32)> {
     let mut out: Vec<(&'static str, u32, u32)> = Vec::new();
@@ -22,6 +25,18 @@ pub fn roles(games: &[GameRow]) -> Vec<(&'static str, u32, u32)> {
         match out.iter_mut().find(|r| r.0 == g.lane) { Some(r) => { r.1 += 1; r.2 += g.win as u32; } None => out.push((g.lane, 1, g.win as u32)) }
     }
     out.sort_by(|a, b| b.1.cmp(&a.1));
+    out
+}
+
+/// The player's three mains (champion keys): the most played lately, topped up with the highest masteries.
+pub fn mains(games: &[GameRow], mastery: &[u32]) -> Vec<u32> {
+    let mut count: Vec<(u32, u32)> = Vec::new();
+    for g in games { match count.iter_mut().find(|c| c.0 == g.champ) { Some(c) => c.1 += 1, None => count.push((g.champ, 1)) } }
+    // Stable sort over newest-first games: on a tie, the one played last comes first.
+    count.sort_by(|a, b| b.1.cmp(&a.1));
+    let mut out: Vec<u32> = count.into_iter().map(|c| c.0).collect();
+    for &m in mastery { if !out.contains(&m) { out.push(m); } }
+    out.truncate(3);
     out
 }
 
@@ -97,6 +112,12 @@ mod tests {
         // 20:30 UTC is 21:30 in Paris in winter (+60 min): evening.
         let h = hours(&[g(1, 1, true, "", 20 * 3_600_000 + 30 * 60_000)], 60);
         assert_eq!((h[2].1, h[2].2), (1, 1));
+    }
+    #[test]
+    fn mains_are_most_played_then_mastery() {
+        let games = vec![g(1, 51, true, "", 0), g(2, 222, true, "", 0), g(3, 222, false, "", 0)];
+        assert_eq!(mains(&games, &[222, 16, 99]), vec![222, 51, 16]);
+        assert_eq!(mains(&[], &[]), Vec::<u32>::new());
     }
     #[test]
     fn matchups_and_duo_from_details() {

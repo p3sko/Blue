@@ -85,7 +85,7 @@ pub struct RankLine { pub queue: String, pub tier: String, pub division: String,
 pub struct GameRow { pub lane: &'static str, pub id: u64, pub vision: u32, pub dmg: u32, pub gold: u32, pub champ: u32, pub win: bool, pub k: u32, pub d: u32, pub a: u32, pub cs: u32, pub items: Vec<u32>, pub spells: [u32; 2], pub duration: u32, pub created_ms: u64, pub queue: u32, pub level: u32 }
 
 #[derive(Clone, Debug, Default)]
-pub struct Profile { pub name: String, pub level: u32, pub icon: u32, pub ranks: Vec<RankLine>, pub games: Vec<GameRow> }
+pub struct Profile { pub name: String, pub level: u32, pub icon: u32, pub ranks: Vec<RankLine>, pub games: Vec<GameRow>, /** The three highest masteries (champion keys). */ pub mastery: Vec<u32> }
 
 pub fn queue_name(q: u32) -> &'static str {
     match q { 420 => "Classée Solo/Duo", 440 => "Classée Flex", 400 => "Normale (draft)", 430 => "Normale", 450 => "ARAM", 490 => "Partie rapide", 1700 | 1710 => "Arena", 900 | 1010 | 1900 => "URF", 0 => "Personnalisée", _ => "Partie" }
@@ -102,8 +102,10 @@ pub fn profile(c: &Lcu) -> Option<Profile> {
         let tier = r["tier"].as_str().unwrap_or("");
         p.ranks.push(RankLine { queue: label.into(), tier: if tier == "NONE" { String::new() } else { tier.into() }, division: r["division"].as_str().unwrap_or("").replace("NA", ""), lp: r["leaguePoints"].as_i64().unwrap_or(0), wins: r["wins"].as_u64().unwrap_or(0) as u32, losses: r["losses"].as_u64().unwrap_or(0) as u32 });
     }
-    let h = c.get("/lol-match-history/v1/products/lol/current-summoner/matches?begIndex=0&endIndex=49").unwrap_or_default();
+    // No history means a failed read, tried again later: an empty profile would stay on screen for good.
+    let h = c.get("/lol-match-history/v1/products/lol/current-summoner/matches?begIndex=0&endIndex=49")?;
     p.games = parse_games(&h);
+    p.mastery = top_mastery(c, me["puuid"].as_str().unwrap_or(""));
     Some(p)
 }
 
@@ -268,14 +270,16 @@ pub fn ally(c: &Lcu, m: &crate::lcu::Mate) -> Option<Ally> {
     if !tier.is_empty() && tier != "NONE" {
         a.rank = Some(RankLine { queue: "Solo/Duo".into(), tier: tier.into(), division: solo["division"].as_str().unwrap_or("").replace("NA", ""), lp: solo["leaguePoints"].as_i64().unwrap_or(0), wins: solo["wins"].as_u64().unwrap_or(0) as u32, losses: solo["losses"].as_u64().unwrap_or(0) as u32 });
     }
-    // Mastery: the client has had two paths for it over the years; the first that answers is used.
-    for path in [format!("/lol-champion-mastery/v1/{}/champion-mastery/top?count=3", m.puuid), format!("/lol-collections/v1/inventories/{}/champion-mastery/top?limit=3", m.summoner_id)] {
-        let v = c.get(&path).unwrap_or_default();
-        let list = v.as_array().cloned().or_else(|| v["masteries"].as_array().cloned()).unwrap_or_default();
-        a.mains = list.iter().filter_map(|x| x["championId"].as_u64().map(|k| k as u32)).take(3).collect();
-        if !a.mains.is_empty() { break; }
-    }
+    a.mains = top_mastery(c, &m.puuid);
     Some(a)
+}
+
+/// The three champions with the most mastery points.
+fn top_mastery(c: &Lcu, puuid: &str) -> Vec<u32> {
+    let v = c.get(&format!("/lol-champion-mastery/v1/{puuid}/champion-mastery")).unwrap_or_default();
+    let mut list: Vec<(u64, u32)> = v.as_array().into_iter().flatten().filter_map(|x| Some((x["championPoints"].as_u64()?, x["championId"].as_u64()? as u32))).collect();
+    list.sort_by(|a, b| b.cmp(a));
+    list.into_iter().take(3).map(|x| x.1).collect()
 }
 
 /// A friend from the client's friend list.

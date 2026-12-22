@@ -536,7 +536,7 @@ impl Panel {
     fn head(&self, cc: &mut Canvas, title: &str, r: RECT) {
         let t = title.to_lowercase();
         let has = |w: &[&str]| w.iter().any(|x| t.contains(x));
-        let glyph = if has(&["heure"]) { "\u{E823}" } else if has(&["rôle"]) { "\u{E716}" } else if has(&["série", "courbe", "victoires", "écart", "or des", "cs", "kda", "valeur"]) { "\u{E9D2}" } else if has(&["boutique", "objet"]) { "\u{E7BF}" } else if has(&["conseil"]) { "\u{E82F}" }
+        let glyph = if has(&["heure"]) { "\u{E823}" } else if has(&["rôle"]) { "\u{E716}" } else if has(&["stats", "série", "courbe", "victoires", "écart", "or des", "cs", "kda", "valeur"]) { "\u{E9D2}" } else if has(&["boutique", "objet"]) { "\u{E7BF}" } else if has(&["conseil"]) { "\u{E82F}" }
             else if has(&["allié", "duo", "équipe", "compo", "potes"]) { "\u{E716}" } else if has(&["compétence"]) { "\u{E945}" }
             else if has(&["toi contre", "progrès", "détail", "comparaison"]) { "\u{E9D9}" } else if has(&["champion", "pool"]) { "\u{E8F1}" } else { "\u{E7C3}" };
         cc.text(glyph, self.f.icon_small, th().teal, rect(r.left, r.top, self.px(16.), r.bottom - r.top), L);
@@ -587,11 +587,172 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
             if lines == 0 { cc.text("Une partie dans les repères de ton rang sur tous les points.", f.small, th().muted, rect(self.px(16.), ly, cc.w, self.px(20.)), L); }
             top += h + self.px(12.);
         }
+        // With the client open: the player's numbers, mains and friends; without it, what this page is for.
+        match (&st.profile, st.data.clone()) {
+            (Some(p), Some(d)) if !p.games.is_empty() || !p.mastery.is_empty() => {
+                cc.text("En attente d'une partie", f.big, th().gold, rect(0, top, cc.w, self.px(26.)), L);
+                cc.text("Tout s'affiche ici dès la sélection des champions.", f.small, th().muted, RECT { left: 0, top, right: cc.w - self.px(8.), bottom: top + self.px(26.) }, DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
+                return self.home(cc, st, &d, p, imgs, ver, top + self.px(38.));
+            }
+            (None, _) => self.wants.push(Want::Profile),
+            _ => {}
+        }
         let r = rect(0, top, cc.w, self.px(150.));
         self.card_bg(cc, r);
         cc.text("En attente d'une partie", f.big, th().gold, rect(self.px(20.), top + self.px(18.), cc.w, self.px(26.)), L);
         cc.text("Lance une partie : en sélection des champions, Blue affiche ici runes, sorts, build et matchups pour ton champion, ton rôle et ton rang. En jeu, Ctrl+Alt+M ouvre le tableau des 10 joueurs en direct.\nEn attendant : explore les champions, la tier list et les objets dans les onglets du haut.", f.body, th().muted, RECT { left: self.px(20.), top: top + self.px(52.), right: cc.w - self.px(20.), bottom: top + self.px(150.) }, DT_LEFT | DT_WORDBREAK);
         top + self.px(160.)
+    }
+
+    /// You and your friends: the same averages side by side, ranked by the week, and how you do together. Returns the next y.
+    fn friends_rank(&mut self, cc: &mut Canvas, st: &State, p: &crate::library::Profile, mut y: i32) -> i32 {
+        let f = self.f;
+        match &st.friends {
+            None => self.wants.push(Want::Friends),
+            Some(list) => {
+                for g in &p.games { if !st.game_details.contains_key(&g.id) { self.wants.push(Want::Game(g.id)); } }
+                let mut rows: Vec<(String, &crate::library::Profile, Option<(u32, u32)>)> = vec![("Toi".to_string(), p, None)];
+                // Favorite friends first, then the client's order.
+                let mut order: Vec<_> = list.iter().enumerate().collect();
+                order.sort_by_key(|(_, fr)| !st.settings.fav_friends.contains(&fr.puuid));
+                // Up to six who play League: friends without a single game are passed over, those not read yet are asked for.
+                let mut asked = 0;
+                for (i, fr) in order {
+                    if rows.len() + asked > 6 { break; }
+                    match st.friend_profiles.get(&fr.puuid) {
+                        Some(fp) if fp.games.is_empty() => {}
+                        Some(fp) => rows.push((if st.settings.streamer { format!("Pote {}", i + 1) } else { fr.name.split('#').next().unwrap_or("").to_string() }, fp, Some(crate::insights::duo(&p.games, &st.game_details, &fr.name)))),
+                        None => { self.wants.push(Want::FriendProfile(i.to_string())); asked += 1; }
+                    }
+                }
+                if rows.len() > 1 {
+                    // Ranked by the week's average score (the recap's note), players without a game this week last.
+                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+                    let tier_of = |fp: &crate::library::Profile| fp.ranks.iter().find(|r| r.queue == "Solo/Duo").map(|r| r.tier.clone()).unwrap_or_default();
+                    let mut rows: Vec<_> = rows.into_iter().map(|r| { let w = crate::recap::week_score(&r.1.games, &tier_of(r.1), now); (r, w) }).collect();
+                    rows.sort_by_key(|(_, w)| std::cmp::Reverse(w.map(|x| x as i64).unwrap_or(-1)));
+                    let rh = self.px(28.);
+                    let h = self.px(64.) + rows.len() as i32 * rh;
+                    self.card_bg(cc, rect(0, y, cc.w, h));
+                    self.head(cc, "Toi et tes potes · classement de la semaine", rect(self.px(16.), y + self.px(12.), cc.w, self.px(16.)));
+                    let cols = [self.px(16.), self.px(220.), self.px(380.), self.px(490.), self.px(590.), self.px(700.), self.px(830.)];
+                    for (i, h) in ["Joueur", "Rang", "Victoires", "KDA", "CS/min", "Ensemble", "Note (7 j)"].iter().enumerate() { cc.text(h, f.tiny, th().muted, rect(cols[i], y + self.px(38.), self.px(150.), self.px(18.)), L); }
+                    let mut ry = y + self.px(58.);
+                    for (pos, ((name, fp, together), week)) in rows.iter().enumerate() {
+                        let refs: Vec<&crate::library::GameRow> = fp.games.iter().filter(|g| crate::insights::rift(g)).collect();
+                        let (n, wr, kda, cs, _, _) = crate::recap::averages(&refs);
+                        let solo = fp.ranks.iter().find(|r| r.queue == "Solo/Duo" && !r.tier.is_empty()).filter(|_| together.is_none() || !st.settings.streamer);
+                        cc.text(&format!("{}. {name}", pos + 1), if together.is_none() { f.bold } else { f.body }, th().ink, rect(cols[0], ry, self.px(200.), rh), L);
+                        cc.text(&week.map(|w| w.to_string()).unwrap_or_else(|| "-".into()), f.bold, week.map(|w| if w >= 60 { th().green } else if w >= 40 { th().gold } else { th().red }).unwrap_or(th().muted), rect(cols[6], ry, self.px(90.), rh), L);
+                        cc.text(&solo.map(|r| format!("{} {}", tier_fr(&r.tier), r.division)).unwrap_or_else(|| "Non classé".into()), f.small, solo.map(|r| tier_color(&r.tier)).unwrap_or(th().muted), rect(cols[1], ry, self.px(150.), rh), L);
+                        let fr = |x: f32| format!("{x:.1}").replace('.', ",");
+                        cc.text(&if n > 0 { pct(wr) } else { "-".into() }, f.small, if n > 0 { wr_color(wr) } else { th().muted }, rect(cols[2], ry, self.px(100.), rh), L);
+                        cc.text(&fr(kda), f.small, th().ink, rect(cols[3], ry, self.px(90.), rh), L);
+                        cc.text(&fr(cs), f.small, th().ink, rect(cols[4], ry, self.px(90.), rh), L);
+                        let tg = match together { Some((k, w)) if *k > 0 => format!("{k} · {:.0} %", *w as f32 * 100. / *k as f32), Some(_) => "-".into(), None => String::new() };
+                        cc.text(&tg, f.small, th().ink, rect(cols[5], ry, self.px(150.), rh), L);
+                        ry += rh;
+                    }
+                    y += h + self.px(12.);
+                }
+            }
+        }
+        y
+    }
+
+    /// The Game page between games: the player's own numbers, their three mains, and the friends ranking.
+    fn home(&mut self, cc: &mut Canvas, st: &State, d: &Data, p: &crate::library::Profile, imgs: &mut Images, ver: &str, top: i32) -> i32 {
+        let f = self.f;
+        let fr = |x: f32| format!("{x:.1}").replace('.', ",");
+        let mut y = top;
+        let rift: Vec<crate::library::GameRow> = p.games.iter().filter(|g| crate::insights::rift(g)).cloned().collect();
+        // The numbers that tell how it goes lately, colored against the player's rank.
+        let refs: Vec<&crate::library::GameRow> = rift.iter().collect();
+        let (n, wr, kda, cs, deaths, vision) = crate::recap::averages(&refs);
+        if n > 0 {
+            let tier = p.ranks.iter().find(|r| r.queue == "Solo/Duo").map(|r| r.tier.clone()).unwrap_or_default();
+            let b = crate::recap::bench(&tier);
+            let dmg = rift.iter().map(|g| g.dmg as f32).sum::<f32>() / rift.iter().map(|g| g.duration as f32 / 60.).sum::<f32>().max(1.);
+            // CS says nothing about a support or a jungler.
+            let farms = !matches!(crate::insights::roles(&rift).first().map(|r| r.0), Some("Support" | "Jungle"));
+            let vs = |v: f32, target: f32| if v >= target { th().green } else { th().red };
+            let tiles = [("Victoires", pct(wr), wr_color(wr)), ("KDA", fr(kda), vs(kda, b.kda)), ("CS/min", fr(cs), if farms { vs(cs, b.cs_min) } else { th().ink }), ("Morts/partie", fr(deaths), vs(b.deaths, deaths)), ("Vision/min", fr(vision), vs(vision, b.vision_min)), ("Dégâts/min", thousands(dmg as u32), th().ink)];
+            let h = self.px(92.);
+            self.card_bg(cc, rect(0, y, cc.w, h));
+            self.head(cc, &format!("Tes stats ({n} dernières parties)"), rect(self.px(16.), y + self.px(12.), cc.w, self.px(16.)));
+            let tw = (cc.w - self.px(32.)) / tiles.len() as i32;
+            for (i, (label, value, col)) in tiles.iter().enumerate() {
+                let x = self.px(16.) + i as i32 * tw;
+                cc.text(value, f.big, *col, rect(x, y + self.px(38.), tw, self.px(24.)), L);
+                cc.text(label, f.small, th().muted, rect(x, y + self.px(62.), tw, self.px(18.)), L);
+            }
+            y += h + self.px(12.);
+        }
+        let mains = crate::insights::mains(&rift, &p.mastery);
+        let gap = self.px(12.);
+        let cw = (cc.w - 2 * gap) / 3;
+        let ch = cw;
+        for (i, key) in mains.iter().enumerate() {
+            if let Some(c) = d.champ_by_key(*key) { self.main_card(cc, st, p, c, imgs, ver, rect(i as i32 * (cw + gap), y, cw, ch)); }
+        }
+        if !mains.is_empty() { y += ch + gap; }
+        self.friends_rank(cc, st, p, y)
+    }
+
+    /// One main: the champion's art, then the player's numbers on it over a dark fade. White text whatever the theme, since it sits on the art.
+    fn main_card(&mut self, cc: &mut Canvas, st: &State, p: &crate::library::Profile, c: &crate::data::Champ, imgs: &mut Images, ver: &str, r: RECT) {
+        let (f, s) = (self.f, self.scale);
+        const WHITE: u32 = 0xFFFFFF;
+        const SOFT: u32 = 0xC3CAD3;
+        let (green, red, blue) = (0x4FD08F, 0xFF7A70, 0x6BA3FF);
+        let (x, w, h) = (r.left, r.right - r.left, r.bottom - r.top);
+        let art = imgs.get(&Icon::Loading(c.id.clone()), ver, w).map(|im| cc.image(x, r.top, im, 8. * s, 1.)).is_some();
+        if !art { cc.rrect(x as f32, r.top as f32, w as f32, h as f32, 8. * s, 0x1A1D22, 1.); }
+        // The fade, row by row, following the rounded bottom corners.
+        let (fade, rad) = (h * 3 / 4, 8. * s);
+        for k in 0..fade {
+            let low = (rad - (fade - k) as f32 + 0.5).max(0.);
+            let inset = rad - (rad * rad - low * low).max(0.).sqrt();
+            // A 1 px radius: rrect only fills at full strength with one.
+            let a = (k as f32 / fade as f32 * 1.9).min(1.) * 0.86;
+            cc.rrect(x as f32 + inset, (r.bottom - fade + k) as f32, w as f32 - 2. * inset, 1., 1., 0x0B0D10, a);
+        }
+        let games: Vec<crate::library::GameRow> = p.games.iter().filter(|g| g.champ == c.key && crate::insights::rift(g)).cloned().collect();
+        let refs: Vec<&crate::library::GameRow> = games.iter().collect();
+        let (n, wr, kda, cs, deaths, _) = crate::recap::averages(&refs);
+        let role = crate::insights::roles(&games).first().map(|x| x.0).unwrap_or("");
+        let (lx, rw) = (x + self.px(16.), w - self.px(32.));
+        let mut y = r.bottom - self.px(if n > 0 { 196. } else { 92. });
+        cc.text(&c.name, f.huge, WHITE, rect(lx, y, rw, self.px(30.)), L);
+        y += self.px(30.);
+        let games_t = if n == 1 { "1 partie".to_string() } else { format!("{n} parties") };
+        let sub = if n == 0 { "Maîtrise élevée, pas joué récemment".to_string() } else if role.is_empty() { games_t } else { format!("{role} · {games_t}") };
+        cc.text(&sub, f.small, SOFT, rect(lx, y, rw, self.px(18.)), L);
+        y += self.px(24.);
+        if n > 0 {
+            let wins = games.iter().filter(|g| g.win).count();
+            cc.text(&pct(wr), f.huge, if wr >= 0.5 { green } else { red }, rect(lx, y, rw / 2, self.px(28.)), L);
+            cc.text(&format!("{wins} V · {} D", n - wins), f.small, SOFT, RECT { left: lx, top: y, right: lx + rw, bottom: y + self.px(28.) }, DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
+            y += self.px(32.);
+            cc.rrect(lx as f32, y as f32, rw as f32, 5. * s, 2.5 * s, red, 0.85);
+            if wins > 0 { cc.rrect(lx as f32, y as f32, rw as f32 * wr, 5. * s, 2.5 * s, blue, 1.); }
+            y += self.px(14.);
+            let fr = |x: f32| format!("{x:.1}").replace('.', ",");
+            for (i, (label, v)) in [("KDA", fr(kda)), ("CS/min", fr(cs)), ("Morts", fr(deaths))].iter().enumerate() {
+                let cx = lx + i as i32 * rw / 3;
+                cc.text(v, f.big, WHITE, rect(cx, y, rw / 3, self.px(22.)), L);
+                cc.text(label, f.tiny, SOFT, rect(cx, y + self.px(22.), rw / 3, self.px(16.)), L);
+            }
+            y += self.px(46.);
+        }
+        // How the champion does for everyone, in the same role and at the tier chosen in the settings.
+        let tier = crate::builds::build_tier(st.settings.build_rank, &st.tier);
+        let pos = role.to_uppercase();
+        match st.builds.get(&format!("{}-{pos}-{tier}", c.id)) {
+            Some(b) => cc.text(&format!("Tous les joueurs {} : {}", crate::builds::tier_label(&tier), pct(b.win_rate)), f.small, SOFT, rect(lx, y, rw, self.px(18.)), L),
+            None => if !pos.is_empty() { self.wants.push(Want::Build(c.id.clone(), pos.to_lowercase(), tier)); }
+        }
+        self.hc(r, Act::Champ(c.key));
     }
 
     fn live(&mut self, cc: &mut Canvas, st: &State, live: &Snapshot, imgs: &mut Images, ver: &str, top: i32) -> i32 {
@@ -725,7 +886,7 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
                 // The rest of the plan, in order.
                 cc.text("Ensuite", f.small, th().muted, rect(self.px(14.), ry, self.px(60.), self.px(28.)), L);
                 let mut ix = self.px(76.);
-                let done = |i: u32| live.my().map(|m| m.items.contains(&i)).unwrap_or(false);
+                let done = |i: u32| live.my().map(|m| crate::shop::done(d, &m.items, i)).unwrap_or(false);
                 for st_ in plan.iter().filter(|x| x.item != a.target && !done(x.item)).take(5) {
                     pic(cc, imgs, ver, &Icon::Item(st_.item), ix, ry, self.px(28.), 6. * s, 1.);
                     if st_.why.is_some() { cc.circle((ix + self.px(26.)) as f32, (ry + self.px(3.)) as f32, 4. * s, th().gold, 1.); }
@@ -1581,52 +1742,7 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
             cc.text(&t, f.small, c, RECT { left: hx, top: ry, right: hx + third - self.px(14.), bottom: ry + self.px(20.) }, DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
         }
         y += ch + self.px(12.);
-        // You and your friends: the same averages side by side, and how you do together.
-        if own {
-            match &st.friends {
-                None => self.wants.push(Want::Friends),
-                Some(list) => {
-                    for g in &p.games { if !st.game_details.contains_key(&g.id) { self.wants.push(Want::Game(g.id)); } }
-                    let mut rows: Vec<(String, &crate::library::Profile, Option<(u32, u32)>)> = vec![("Toi".to_string(), p, None)];
-                    for (i, fr) in list.iter().enumerate().take(6) {
-                        match st.friend_profiles.get(&fr.puuid) {
-                            Some(fp) => rows.push((if st.settings.streamer { format!("Pote {}", i + 1) } else { fr.name.split('#').next().unwrap_or("").to_string() }, fp, Some(crate::insights::duo(&p.games, &st.game_details, &fr.name)))),
-                            None => self.wants.push(Want::FriendProfile(i.to_string())),
-                        }
-                    }
-                    if rows.len() > 1 {
-                        // Ranked by the week's average score (the recap's note), players without a game this week last.
-                        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
-                        let tier_of = |fp: &crate::library::Profile| fp.ranks.iter().find(|r| r.queue == "Solo/Duo").map(|r| r.tier.clone()).unwrap_or_default();
-                        let mut rows: Vec<_> = rows.into_iter().map(|r| { let w = crate::recap::week_score(&r.1.games, &tier_of(r.1), now); (r, w) }).collect();
-                        rows.sort_by_key(|(_, w)| std::cmp::Reverse(w.map(|x| x as i64).unwrap_or(-1)));
-                        let rh = self.px(28.);
-                        let h = self.px(64.) + rows.len() as i32 * rh;
-                        self.card_bg(cc, rect(0, y, cc.w, h));
-                        self.head(cc, "Toi et tes potes · classement de la semaine", rect(self.px(16.), y + self.px(12.), cc.w, self.px(16.)));
-                        let cols = [self.px(16.), self.px(220.), self.px(380.), self.px(490.), self.px(590.), self.px(700.), self.px(830.)];
-                        for (i, h) in ["Joueur", "Rang", "Victoires", "KDA", "CS/min", "Ensemble", "Note (7 j)"].iter().enumerate() { cc.text(h, f.tiny, th().muted, rect(cols[i], y + self.px(38.), self.px(150.), self.px(18.)), L); }
-                        let mut ry = y + self.px(58.);
-                        for (pos, ((name, fp, together), week)) in rows.iter().enumerate() {
-                            let refs: Vec<&crate::library::GameRow> = fp.games.iter().collect();
-                            let (n, wr, kda, cs, _, _) = crate::recap::averages(&refs);
-                            let solo = fp.ranks.iter().find(|r| r.queue == "Solo/Duo" && !r.tier.is_empty()).filter(|_| together.is_none() || !st.settings.streamer);
-                            cc.text(&format!("{}. {name}", pos + 1), if together.is_none() { f.bold } else { f.body }, th().ink, rect(cols[0], ry, self.px(200.), rh), L);
-                            cc.text(&week.map(|w| w.to_string()).unwrap_or_else(|| "-".into()), f.bold, week.map(|w| if w >= 60 { th().green } else if w >= 40 { th().gold } else { th().red }).unwrap_or(th().muted), rect(cols[6], ry, self.px(90.), rh), L);
-                            cc.text(&solo.map(|r| format!("{} {}", tier_fr(&r.tier), r.division)).unwrap_or_else(|| "Non classé".into()), f.small, solo.map(|r| tier_color(&r.tier)).unwrap_or(th().muted), rect(cols[1], ry, self.px(150.), rh), L);
-                            let fr = |x: f32| format!("{x:.1}").replace('.', ",");
-                            cc.text(&if n > 0 { pct(wr) } else { "-".into() }, f.small, if n > 0 { wr_color(wr) } else { th().muted }, rect(cols[2], ry, self.px(100.), rh), L);
-                            cc.text(&fr(kda), f.small, th().ink, rect(cols[3], ry, self.px(90.), rh), L);
-                            cc.text(&fr(cs), f.small, th().ink, rect(cols[4], ry, self.px(90.), rh), L);
-                            let tg = match together { Some((k, w)) if *k > 0 => format!("{k} · {:.0} %", *w as f32 * 100. / *k as f32), Some(_) => "-".into(), None => String::new() };
-                            cc.text(&tg, f.small, th().ink, rect(cols[5], ry, self.px(150.), rh), L);
-                            ry += rh;
-                        }
-                        y += h + self.px(12.);
-                    }
-                }
-            }
-        }
+        if own { y = self.friends_rank(cc, st, p, y); }
         // Charts: CS/min and KDA per game, oldest to newest; win rate by champion.
         let chrono: Vec<&crate::library::GameRow> = p.games.iter().rev().collect();
         let cs_series: Vec<f32> = chrono.iter().map(|g| g.cs as f32 / (g.duration as f32 / 60.).max(1.)).collect();

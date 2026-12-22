@@ -93,6 +93,8 @@ impl Announcer {
             for &(lead, tag, text) in lines {
                 // Fire in a 15 s window after the moment, so a late join does not replay old warnings.
                 if left <= lead && left > lead - 15. && self.said.insert(format!("{}{tag}", o.key)) {
+                    // "Les Larves" is the one plural.
+                    let text = if o.label.starts_with("Les ") { text.replace("apparaît", "apparaissent") } else { text.to_string() };
                     out.push(format!("{} {text}", o.label));
                 }
             }

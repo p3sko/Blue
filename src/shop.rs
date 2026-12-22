@@ -44,7 +44,7 @@ fn boots(d: &Data, id: u32) -> bool {
     id != 1001 && d.items.get(&id).is_some_and(|x| x.tags.iter().any(|t| t == "Boots") || x.from.iter().any(|&c| boots(d, c)))
 }
 /// A step is behind the player once they own it, own something built from it (the Tear inside a Seraph's), or wear any finished boots.
-fn done(d: &Data, owned: &[u32], step: u32) -> bool {
+pub fn done(d: &Data, owned: &[u32], step: u32) -> bool {
     owned.iter().any(|&o| made_of(d, o, step) || (boots(d, step) && boots(d, o)))
 }
 

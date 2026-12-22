@@ -602,7 +602,7 @@ fn dump(out: &std::path::Path) {
     let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
     let games: Vec<library::GameRow> = [(222, true, 9, 2, 7), (51, false, 3, 6, 4), (222, true, 12, 4, 5), (81, true, 6, 3, 11), (222, false, 4, 7, 3)].iter().enumerate()
         .map(|(i, &(c, w, k, d, a))| library::GameRow { id: i as u64 + 1, vision: 18 + 3 * i as u32, dmg: 18_000 + 2_500 * i as u32, gold: 11_000 + 600 * i as u32, champ: c, win: w, k, d, a, cs: 180 + 10 * i as u32, items: vec![3031, 3006, 3094, 3036, 0, 1055, 3340], spells: [4, 7], duration: 1650 + 60 * i as u32, created_ms: now_ms - i as u64 * 40 * 3_600_000, queue: 420, level: 15, lane: if i == 2 { "Mid" } else { "ADC" } }).collect();
-    base.profile = Some(library::Profile { name: "Blue Tester#EUW".into(), level: 312, icon: 29, ranks: vec![library::RankLine { queue: "Solo/Duo".into(), tier: "GOLD".into(), division: "II".into(), lp: 45, wins: 52, losses: 48 }, library::RankLine { queue: "Flex".into(), ..Default::default() }], games });
+    base.profile = Some(library::Profile { name: "Blue Tester#EUW".into(), level: 312, icon: 29, ranks: vec![library::RankLine { queue: "Solo/Duo".into(), tier: "GOLD".into(), division: "II".into(), lp: 45, wins: 52, losses: 48 }, library::RankLine { queue: "Flex".into(), ..Default::default() }], games, mastery: vec![222, 147, 16] });
     base.patch = library::patch_notes(&ver);
     if let Some(a) = library::tier_list_aram() { base.tiers.insert("aram".into(), a); }
     // A made-up finished game with its timeline, for the game detail page.

@@ -15,7 +15,7 @@ pub struct ChampSelect { pub mode: String, pub my_champ: u32, pub locked: bool, 
 
 /// A teammate in champion select (never an opponent: those stay hidden).
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Mate { pub puuid: String, pub summoner_id: u64, pub name: String, pub position: String, pub champ: u32 }
+pub struct Mate { pub puuid: String, pub name: String, pub position: String, pub champ: u32 }
 
 fn b64(s: &str) -> String {
     const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -76,6 +76,8 @@ impl Lcu {
     }
     fn call(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
         let req = local().request(method, &format!("https://127.0.0.1:{}{path}", self.port)).set("Authorization", &self.auth);
+        // The first read of a match history is fetched from Riot's servers and takes seconds; everything else answers at once.
+        let req = if path.starts_with("/lol-match-history") { req.timeout(std::time::Duration::from_secs(15)) } else { req };
         let r = match body { Some(b) => req.send_json(b), None => req.call() };
         match r {
             Ok(r) => Ok(r.into_string().ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null)),
@@ -108,7 +110,7 @@ impl Lcu {
                 let puuid = p["puuid"].as_str().unwrap_or("").to_string();
                 if !puuid.is_empty() {
                     let name = match (p["gameName"].as_str(), p["tagLine"].as_str()) { (Some(n), Some(t)) if !n.is_empty() => format!("{n}#{t}"), _ => String::new() };
-                    cs.mates.push(Mate { puuid, summoner_id: p["summonerId"].as_u64().unwrap_or(0), name, position: p["assignedPosition"].as_str().unwrap_or("").to_string(), champ: if champ != 0 { champ } else { intent } });
+                    cs.mates.push(Mate { puuid, name, position: p["assignedPosition"].as_str().unwrap_or("").to_string(), champ: if champ != 0 { champ } else { intent } });
                 }
             }
             if p["cellId"].as_i64() != Some(me) && (champ != 0 || intent != 0) { cs.allies.push((if champ != 0 { champ } else { intent }, p["assignedPosition"].as_str().unwrap_or("").to_string())); }
