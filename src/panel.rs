@@ -5,7 +5,7 @@ use crate::draw::{self, Canvas};
 use crate::engine::{State, View};
 use crate::game::{Player, Snapshot};
 use crate::img::{Icon, Images};
-use crate::library::{queue_name, TierRow};
+use crate::library::TierRow;
 use crate::timers::clock;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -15,13 +15,13 @@ pub enum Page { Game, Champions, Tiers, Items, Profile, Friends, Patch, Quiz, Se
 const PAGES: [(Page, &str); 9] = [(Page::Game, "Partie"), (Page::Champions, "Champions"), (Page::Tiers, "Tier list"), (Page::Items, "Objets"), (Page::Profile, "Profil"), (Page::Friends, "Potes"), (Page::Patch, "Patch"), (Page::Quiz, "Quiz"), (Page::Settings, "Réglages")];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Act { Close, Minimize, Mute, Toggle(usize), VolDown, VolUp, Test, ImportRunes, ImportItems, ImportSpells, CopyBuild, RunePage(usize), Quit, Uninstall, Nav(Page), Role(usize), Rank(usize), Cat(usize), Champ(u32), ChampRole(usize), Item(u32), Back, Refresh, Game(u64), Fav(u32), Compare(u32), QuizPick(usize), QuizNext, Friend(usize), Set(u8, u8), BugReport, Sidebar, FindChamp(u32), FindItem(u32), FindFriend(usize), Update, UndoImport, Tour(u8), Feedback(u8), ShareRecap, FavFriend(usize) }
+pub enum Act { Search, ClearSearch, Queue(usize), Close, Minimize, Mute, Toggle(usize), VolDown, VolUp, Test, ImportRunes, ImportItems, ImportSpells, CopyBuild, RunePage(usize), Quit, Uninstall, Nav(Page), Role(usize), Rank(usize), Cat(usize), Champ(u32), ChampRole(usize), Item(u32), Back, Refresh, Game(u64), Fav(u32), Compare(u32), QuizPick(usize), QuizNext, Friend(usize), Set(u8, u8), BugReport, Sidebar, FindChamp(u32), FindItem(u32), FindFriend(usize), Update, UndoImport, Tour(u8), Feedback(u8), ShareRecap, FavFriend(usize) }
 
 /// Data a page needs that is not loaded yet; main.rs starts the loads after the paint.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Want { Tiers(String), Detail(String), Build(String, String, String), Synergy(String, String, String), Profile, Game(u64), Friends, FriendProfile(String), Patch, Mate(String), Lola(String, String), Scout(String, u32), Timeline(u64), Arena(u32) }
 
-pub const TOGGLES: [(&str, &str); 12] = [
+pub const TOGGLES: [(&str, &str); 13] = [
     ("Voix", "Blue lit ses annonces à voix haute. Désactivée, il ne parle jamais."),
     ("Bulles en jeu", "Petites cartes sur le bord droit de l'écran, sans prendre la souris ni le clavier."),
     ("Objectifs", "Drake, Larves, Héraut, Nashor : une notification une minute avant, puis l'heure du prochain."),
@@ -34,6 +34,7 @@ pub const TOGGLES: [(&str, &str); 12] = [
     ("Sorts auto", "Importe les sorts d'invocateur au verrouillage, Flash sur ta touche."),
     ("Ordre des compétences", "À chaque niveau, la compétence que le build monte (Q, W, E ou R)."),
     ("Mode streamer", "Cache les pseudos et les rangs des autres joueurs, et ton pseudo, partout dans Blue."),
+    ("Sorts et combos à l'écran", "Toute la partie, au bord de l'écran : l'ordre des compétences niveau par niveau et trois combos."),
 ];
 /// Choices with several values: (setting id for Act::Set, label, values).
 const CHOICES: [(u8, &str, &[&str]); 9] = [
@@ -61,15 +62,15 @@ pub const THEMES: [(&str, Theme); 2] = [
     ("Sombre", Theme { bg: 0x111317, side: 0x0C0D10, card: 0x1A1D22, line: 0x2B3037, ink: 0xECEEF1, muted: 0x9AA2AC, teal: 0x5B95F5, gold: 0x7DBDF2, off: 0x2E333A, blue: 0x5B95F5, red: 0xEB6158, green: 0x45BF84, label: 0xECEEF1, light: false }),
 ];
 /// How strongly each surface tints what is behind it. The window is a pane over the blurred desktop, cards are panes over it.
-const BG_A: [f32; 2] = [0.72, 0.62];
-const CARD_A: [f32; 2] = [0.62, 0.05];
-const EDGE_A: [f32; 2] = [0.09, 0.13];
+const BG_A: [f32; 2] = [0.46, 0.42];
+const CARD_A: [f32; 2] = [0.50, 0.065];
+const EDGE_A: [f32; 2] = [0.13, 0.20];
 const SLOT_A: f32 = 0.07;
 const BUTTON_A: f32 = 0.09;
 const LINE_A: f32 = 0.10;
 /// The accent as a tint, for what is chosen.
-const TINT_A: f32 = 0.20;
-const CARD_R: f32 = 14.;
+const TINT_A: f32 = 0.24;
+const CARD_R: f32 = 16.;
 /// Whether Windows blurs what is behind the window (main.rs asks for it); without that, the window is opaque.
 pub static GLASS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static THEME: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
@@ -86,7 +87,34 @@ fn windows_light() -> bool {
 }
 pub fn dark() -> bool { !th().light }
 fn pick(a: [f32; 2]) -> f32 { a[dark() as usize] }
-fn bg_alpha() -> u8 { if GLASS.load(std::sync::atomic::Ordering::Relaxed) { (pick(BG_A) * 255.) as u8 } else { 255 } }
+/// The window's own surface, premultiplied: a tint over the blurred desktop, light falling from the top edge, and two soft glows of the
+/// accent that give the glass its depth. Opaque where Windows does not blur.
+fn surface(w: i32, h: i32) -> Vec<u32> {
+    let glass = GLASS.load(std::sync::atomic::Ordering::Relaxed);
+    let (dark, base) = (dark(), th().bg);
+    let a0 = if glass { pick(BG_A) } else { 1. };
+    let ch = |c: u32, k: u32| (c >> k & 255) as f32;
+    let (fw, fh) = (w as f32, h as f32);
+    let glow = |x: f32, y: f32, cx: f32, cy: f32, r: f32| { let d = (((x - cx) / r).powi(2) + ((y - cy) / r).powi(2)).sqrt(); (1. - d).max(0.).powi(2) };
+    let mut out = Vec::with_capacity((w * h) as usize);
+    let mut noise = 0x9E37_79B9u32;
+    for y in 0..h {
+        let light = (1. - y as f32 / (fh * 0.30)).max(0.).powi(2) * if dark { 0.09 } else { 0.45 };
+        for x in 0..w {
+            let (px, py) = (x as f32, y as f32);
+            let layers = [(0x3E8BFF, glow(px, py, fw * 0.22, -fh * 0.10, fw * 0.62) * if dark { 0.20 } else { 0.16 }), (0x35D0C0, glow(px, py, fw * 0.98, fh * 1.05, fw * 0.55) * if dark { 0.15 } else { 0.14 }), (0xFFFFFF, light)];
+            let (mut p, mut a) = ([ch(base, 16) * a0, ch(base, 8) * a0, ch(base, 0) * a0], a0);
+            for (c, k) in layers { p = [p[0] * (1. - k) + ch(c, 16) * k, p[1] * (1. - k) + ch(c, 8) * k, p[2] * (1. - k) + ch(c, 0) * k]; a = a * (1. - k) + k; }
+            // Half a level of noise hides the steps such soft gradients would show.
+            noise ^= noise << 13; noise ^= noise >> 17; noise ^= noise << 5;
+            let n = (noise & 255) as f32 / 255.;
+            let a = (a * 255. + 0.5) as u32;
+            let q = p.map(|v| ((v + n) as u32).min(a));
+            out.push(a << 24 | q[0] << 16 | q[1] << 8 | q[2]);
+        }
+    }
+    out
+}
 fn th() -> &'static Theme { &THEMES[THEME.load(std::sync::atomic::Ordering::Relaxed) as usize].1 }
 fn lum(c: u32) -> f32 {
     let f = |v: u32| { let v = v as f32 / 255.; if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) } };
@@ -149,6 +177,14 @@ pub struct Panel {
     lift: [f32; PAGES.len()],
     tabs: [RECT; PAGES.len()],
     header_hits: usize,
+    /// The window's surface, kept between paints with what it was made for.
+    back: ((i32, i32, bool, bool), Vec<u32>),
+    /// The search field has the keyboard, the results on screen, and the one Enter opens.
+    pub typing: bool,
+    results: Vec<Act>,
+    choice: usize,
+    /// Which games the profile counts (insights::keep).
+    filter: usize,
     /// Keyboard focus: an index into the clickable areas, moved with Tab, used with Enter.
     pub focus: Option<usize>,
     /// The welcome tour's step, shown over the window after install.
@@ -162,6 +198,25 @@ pub struct Panel {
 }
 
 fn pct(x: f32) -> String { format!("{:.1} %", x * 100.).replace('.', ",") }
+/// Text as people type it in a search: no case, accents, spaces or apostrophes ("Kai'Sa" is found by "kaisa").
+fn fold(t: &str) -> String {
+    let mut out = String::new();
+    for c in t.chars().flat_map(char::to_lowercase) {
+        match c {
+            'à' | 'â' | 'ä' | 'á' => out.push('a'), 'é' | 'è' | 'ê' | 'ë' => out.push('e'), 'î' | 'ï' | 'í' => out.push('i'), 'ô' | 'ö' | 'ó' => out.push('o'),
+            'ù' | 'û' | 'ü' | 'ú' => out.push('u'), 'ç' => out.push('c'), 'ñ' => out.push('n'), 'œ' => out.push_str("oe"),
+            c if c.is_alphanumeric() => out.push(c), _ => {}
+        }
+    }
+    out
+}
+/// How well a name answers a search (lower is better): its start, its initials ("mf"), the start of one of its words, anywhere in it.
+fn matches(name: &str, q: &str) -> Option<u8> {
+    let whole = fold(name);
+    let words = || name.split([' ', '\'', '’', '-', '.']).map(fold).filter(|w| !w.is_empty());
+    if q.is_empty() { None } else if whole.starts_with(q) { Some(0) } else if q.len() > 1 && words().filter_map(|w| w.chars().next()).collect::<String>() == q { Some(1) }
+    else if words().any(|w| w.starts_with(q)) { Some(2) } else if q.len() > 1 && whole.contains(q) { Some(3) } else { None }
+}
 fn thousands(n: u32) -> String {
     let s = n.to_string();
     s.chars().enumerate().fold(String::new(), |mut o, (i, c)| { if i > 0 && (s.len() - i) % 3 == 0 { o.push('\u{a0}'); } o.push(c); o })
@@ -176,7 +231,7 @@ const C: DRAW_TEXT_FORMAT = DRAW_TEXT_FORMAT(DT_CENTER.0 | DT_SINGLELINE.0 | DT_
 
 pub fn toggle_value(st: &State, i: usize) -> bool {
     let s = &st.settings;
-    [s.voice, s.overlay, s.timers, s.items, s.coaching, s.auto_runes, s.auto_items, s.startup, s.focus, s.auto_spells, s.skills, s.streamer][i]
+    [s.voice, s.overlay, s.timers, s.items, s.coaching, s.auto_runes, s.auto_items, s.startup, s.focus, s.auto_spells, s.skills, s.streamer, s.spells][i]
 }
 
 pub fn tier_fr(t: &str) -> &'static str {
@@ -245,7 +300,7 @@ fn tooltip(d: &Data, icon: &Icon) -> Option<(String, String)> {
 impl Panel {
     pub fn new(scale: f32) -> Panel {
         let f = Fonts::new(scale);
-        Panel { scale, f, hits: Vec::new(), lift: [0.; PAGES.len()], tabs: [RECT::default(); PAGES.len()], header_hits: 0, page: Page::Profile, scroll: [0; 9], content_h: 0, vp: RECT::default(), query: String::new(), role: 0, tier_role: 3, rank: None, cat: 0, champ: None, champ_role: None, item: None, wants: Vec::new(), rune_page: 0, share: None, game: None, friend: None, compare: Vec::new(), quiz: None, quiz_score: (0, 0), mouse: (-1, -1), side_open: false, focus: None, tour: None, exporting: false, recap_rect: None,
+        Panel { scale, f, hits: Vec::new(), lift: [0.; PAGES.len()], tabs: [RECT::default(); PAGES.len()], header_hits: 0, back: Default::default(), typing: false, results: Vec::new(), choice: 0, filter: 0, page: Page::Profile, scroll: [0; 9], content_h: 0, vp: RECT::default(), query: String::new(), role: 0, tier_role: 3, rank: None, cat: 0, champ: None, champ_role: None, item: None, wants: Vec::new(), rune_page: 0, share: None, game: None, friend: None, compare: Vec::new(), quiz: None, quiz_score: (0, 0), mouse: (-1, -1), side_open: false, focus: None, tour: None, exporting: false, recap_rect: None,
             seed: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(7) | 1 }
     }
     pub fn width(&self) -> i32 { self.px(1020.) }
@@ -261,6 +316,7 @@ impl Panel {
         let tip = if inside { TIP_SINK.with(|t| t.borrow().iter().rposition(|(r, _)| vx >= r.left && vx < r.right && vy >= r.top && vy < r.bottom)) } else { None };
         (hit, tip)
     }
+    pub fn searching(&self) -> bool { self.typing || !self.query.is_empty() }
     pub fn is_header(&self, y: i32) -> bool { y < self.px(HEADER) }
 
     /// A clickable area in content coordinates, kept only where it shows in the viewport.
@@ -283,13 +339,21 @@ impl Panel {
     /// Keys for those who do not use the mouse: Tab and Shift+Tab move, Enter opens, Page Up/Down and Home/End scroll.
     pub fn key(&mut self, vk: u16, shift: bool) -> Option<Act> {
         let n = self.hits.len();
+        // While searching, the arrows and Enter are for the results.
+        if !self.query.is_empty() && !self.results.is_empty() {
+            match vk {
+                0x26 | 0x28 => { let n = self.results.len(); self.choice = (self.choice + if vk == 0x28 { 1 } else { n - 1 }) % n; return None; }
+                0x0D => return self.results.get(self.choice).copied(),
+                _ => {}
+            }
+        }
         match vk {
             0x09 if n > 0 => { self.focus = Some(match (self.focus, shift) { (None, false) => 0, (None, true) => n - 1, (Some(i), false) => (i + 1) % n, (Some(i), true) => (i + n - 1) % n }); }
             0x0D => return self.focus.and_then(|i| self.hits.get(i)).map(|h| h.1),
             0x21 | 0x22 => { let page = self.vp.bottom - self.vp.top - self.px(40.); self.scroll_by(if vk == 0x21 { -page } else { page }); self.focus = None; }
             0x24 | 0x23 => { self.scroll_by(if vk == 0x24 { -1_000_000 } else { 1_000_000 }); self.focus = None; }
             0x26 | 0x28 => self.scroll_by(if vk == 0x26 { -self.px(60.) } else { self.px(60.) }),
-            0x1B => self.focus = None,
+            0x1B => { self.focus = None; self.typing = false; }
             _ => {}
         }
         None
@@ -297,13 +361,14 @@ impl Panel {
 
     pub fn type_char(&mut self, c: char) -> bool {
         // One search for the whole window: it filters the champion and item grids, and lists results elsewhere.
-        if self.page == Page::Quiz { return false; }
         match c {
             '\u{8}' => { self.query.pop(); }
             '\u{1b}' => self.query.clear(),
             c if !c.is_control() && self.query.chars().count() < 24 => self.query.push(c),
             _ => return false,
         }
+        self.typing = true;
+        self.choice = 0;
         self.scroll[page_index(self.page)] = 0;
         true
     }
@@ -339,7 +404,10 @@ impl Panel {
             Act::FindChamp(k) => { self.query.clear(); self.page = Page::Champions; self.champ = Some(k); self.champ_role = None; self.scroll[page_index(Page::Champions)] = 0; }
             Act::FindItem(i) => { self.query.clear(); self.page = Page::Items; self.item = Some(i); self.cat = 0; self.scroll[page_index(Page::Items)] = 0; }
             Act::FindFriend(i) => { self.query.clear(); self.page = Page::Friends; self.friend = Some(i.to_string()); self.game = None; }
-            Act::Game(id) => { self.game = Some(id); self.scroll[page_index(self.page)] = 0; }
+            Act::Game(id) => { if self.page == Page::Game { self.page = Page::Profile; } self.game = Some(id); self.scroll[page_index(self.page)] = 0; }
+            Act::Queue(i) => { self.filter = i; self.scroll[page_index(self.page)] = 0; }
+            Act::ClearSearch => self.query.clear(),
+            Act::Search => self.typing = true,
             Act::Refresh => self.wants.push(Want::Profile),
             Act::RunePage(i) => self.rune_page = i,
             _ => return false,
@@ -371,9 +439,20 @@ impl Panel {
         let pane = |cv: &mut Canvas, r: &RECT, a: f32| cv.pane(r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32, 99., th().ink, a, th().ink, edge, s);
         let (top, hh) = (self.px(14.), self.px(30.));
         let search = rect(self.px(24.), top, self.px(250.), hh);
-        pane(cv, &search, 0.05);
-        let (q, qc) = if self.query.is_empty() { ("Champion, objet, pote…".to_string(), th().muted) } else { (format!("{}|", self.query), th().ink) };
-        cv.text(&q, f.small, qc, RECT { left: search.left + self.px(16.), right: search.right - self.px(14.), ..search }, L);
+        let live = self.typing || !self.query.is_empty();
+        if live { cv.pane(search.left as f32, search.top as f32, (search.right - search.left) as f32, hh as f32, 99., th().ink, 0.10, th().teal, 0.8, s); } else { pane(cv, &search, if inside(&search) { 0.10 } else { 0.05 }); }
+        let (q, qc) = if live { (self.query.clone(), th().ink) } else { ("Champion, objet, pote…".to_string(), th().muted) };
+        cv.text(&q, f.small, qc, RECT { left: search.left + self.px(16.), right: search.right - self.px(30.), ..search }, L);
+        self.hits.push((search, Act::Search));
+        if live {
+            let at = (search.left + self.px(17.) + draw::text_width(cv.dc, &self.query, f.small)).min(search.right - self.px(30.)) as f32;
+            cv.stroke(at, (top + self.px(8.)) as f32, at, (top + hh - self.px(8.)) as f32, 1.3 * s, th().teal, 1.);
+        }
+        if !self.query.is_empty() {
+            let x = rect(search.right - hh, top, hh, hh);
+            cv.sign(true, (x.left + x.right) as f32 / 2., (x.top + x.bottom) as f32 / 2., 3. * s, 1.3 * s, if inside(&x) { th().ink } else { th().muted });
+            self.hits.push((x, Act::ClearSearch));
+        }
         // The mark, small, in the middle.
         let (size, name_w) = (self.px(20.), draw::text_width(cv.dc, "Blue", f.big));
         let bx = (w - size - self.px(8.) - name_w) / 2;
@@ -423,7 +502,7 @@ impl Panel {
         let (mx, my) = self.mouse;
         let mut moving = false;
         for (r, up) in self.tabs.iter().zip(self.lift.iter_mut()) {
-            let goal = (mx >= r.left && mx < r.right && my >= r.top && my < r.bottom) as u8 as f32;
+            let goal = (self.query.is_empty() && mx >= r.left && mx < r.right && my >= r.top && my < r.bottom) as u8 as f32;
             if (goal - *up).abs() < 0.02 { *up = goal; } else { *up += (goal - *up) * 0.3; moving = true; }
         }
         moving
@@ -433,7 +512,7 @@ impl Panel {
     pub fn paint_header(&mut self, dc: HDC, st: &State) {
         let (w, h) = (self.width(), self.px(HEADER));
         let mut cv = Canvas::new(w, h);
-        cv.clear(th().bg, bg_alpha());
+        self.backdrop(&mut cv, 0, 0);
         let hits = std::mem::take(&mut self.hits);
         self.header(&mut cv, st);
         self.hits = hits;
@@ -447,11 +526,20 @@ impl Panel {
         self.hc(r, a);
     }
 
+    /// Fills a canvas with the part of the window's surface that lies at (ox, oy). Computed once per size and theme.
+    fn backdrop(&mut self, c: &mut Canvas, ox: i32, oy: i32) {
+        let (w, h) = (self.width(), self.height());
+        let key = (w, h, dark(), GLASS.load(std::sync::atomic::Ordering::Relaxed));
+        if self.back.0 != key { self.back = (key, surface(w, h)); }
+        let (cw, ch) = (c.w as usize, c.h as usize);
+        for y in 0..ch { let from = (y + oy as usize) * w as usize + ox as usize; c.px()[y * cw..(y + 1) * cw].copy_from_slice(&self.back.1[from..from + cw]); }
+    }
+
     pub fn paint(&mut self, dc: HDC, st: &State, imgs: &mut Images) {
         let s = self.scale;
         let (w, h) = (self.width(), self.height());
         let mut cv = Canvas::new(w, h);
-        cv.clear(th().bg, bg_alpha());
+        self.backdrop(&mut cv, 0, 0);
         self.hits.clear();
         self.wants.clear();
         self.share = None;
@@ -465,7 +553,7 @@ impl Panel {
         self.vp = RECT { left: self.px(24.), top: self.px(HEADER), right: w - self.px(24.), bottom: h - self.px(14.) };
         let (vw, vh) = (self.vp.right - self.vp.left, self.vp.bottom - self.vp.top);
         let mut cc = Canvas::new(vw, vh);
-        cc.clear(th().bg, bg_alpha());
+        self.backdrop(&mut cc, self.vp.left, self.vp.top);
         let top = -self.scroll[page_index(self.page)];
         self.content_h = match self.page {
             Page::Game => self.game(&mut cc, st, imgs, &ver, top),
@@ -488,8 +576,8 @@ impl Panel {
         unsafe { let _ = BitBlt(cv.dc, self.vp.left, self.vp.top, vw, vh, cc.dc, 0, 0, SRCCOPY); }
         let (mx, my) = self.mouse;
         let inside = |r: &RECT| mx >= r.left && mx < r.right && my >= r.top && my < r.bottom;
-        // Search results, under the search box, everywhere but the two grids it already filters.
-        if !self.query.is_empty() && !matches!(self.page, Page::Champions | Page::Items) { self.search_results(&mut cv, st, imgs, &ver, search); }
+        self.results.clear();
+        if !self.query.is_empty() { self.search_results(&mut cv, st, imgs, &ver, search); }
         // Hover: a light veil on what can be clicked.
         if let Some(r) = self.hits.iter().skip(self.header_hits).rev().find(|(r, _)| inside(r)).map(|h| h.0) {
             cv.rrect(r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32, CARD_R.min((r.bottom - r.top) as f32 / 2. / s) * s, th().ink, 0.05);
@@ -535,25 +623,33 @@ impl Panel {
         let Some(d) = st.data.clone() else { return };
         let f = self.f;
         let s = self.scale;
-        let q = self.query.to_lowercase();
-        let mut champs: Vec<&crate::data::Champ> = d.champs.values().filter(|c| c.name.to_lowercase().contains(&q)).collect();
-        champs.sort_by_key(|c| (!c.name.to_lowercase().starts_with(&q), c.name.clone()));
-        let mut items: Vec<(u32, &crate::data::Item)> = d.items.iter().filter(|(_, i)| i.shop && i.name.to_lowercase().contains(&q)).map(|(k, i)| (*k, i)).collect();
-        items.sort_by_key(|(_, i)| (!i.name.to_lowercase().starts_with(&q), i.name.clone()));
-        let friends: Vec<(usize, &crate::library::Friend)> = st.friends.as_ref().map(|l| l.iter().enumerate().filter(|(_, f)| f.name.to_lowercase().contains(&q)).take(3).collect()).unwrap_or_default();
-        let rows: Vec<(Option<Icon>, String, String, Act)> = champs.iter().take(5).map(|c| (Some(Icon::Champ(c.id.clone())), c.name.clone(), "Champion".to_string(), Act::FindChamp(c.key)))
-            .chain(items.iter().take(5).map(|(k, i)| (Some(Icon::Item(*k)), i.name.clone(), format!("Objet · {} po", thousands(i.gold)), Act::FindItem(*k))))
-            .chain(friends.iter().map(|(i, fr)| (Some(Icon::Profile(fr.icon)), fr.name.clone(), format!("Pote · {}", fr.status), Act::FindFriend(*i)))).collect();
+        let q = fold(&self.query);
+        let mut champs: Vec<(u8, &crate::data::Champ)> = d.champs.values().filter_map(|c| Some((matches(&c.name, &q)?, c))).collect();
+        champs.sort_by_key(|(k, c)| (*k, c.name.clone()));
+        let mut items: Vec<(u8, u32, &crate::data::Item)> = d.items.iter().filter(|(_, i)| i.shop).filter_map(|(k, i)| Some((matches(&i.name, &q)?, *k, i))).collect();
+        items.sort_by_key(|(k, _, i)| (*k, i.name.clone()));
+        // The same item exists several times in Riot's data (one per game mode).
+        items.dedup_by(|a, b| a.2.name == b.2.name);
+        if st.friends.is_none() { self.wants.push(Want::Friends); }
+        let friends: Vec<(usize, &crate::library::Friend)> = st.friends.as_ref().map(|l| l.iter().enumerate().filter(|(_, f)| matches(&f.name, &q).is_some()).take(3).collect()).unwrap_or_default();
+        let rows: Vec<(Option<Icon>, String, String, Act)> = champs.iter().take(4).map(|(_, c)| (Some(Icon::Champ(c.id.clone())), c.name.clone(), "Champion".to_string(), Act::FindChamp(c.key)))
+            .chain(items.iter().take(4).map(|(_, k, i)| (Some(Icon::Item(*k)), i.name.clone(), format!("Objet · {} po", thousands(i.gold)), Act::FindItem(*k))))
+            .chain(friends.iter().map(|(i, fr)| (Some(Icon::Profile(fr.icon)), if st.settings.streamer { format!("Pote {}", i + 1) } else { fr.name.clone() }, format!("Pote · {}", fr.status), Act::FindFriend(*i)))).collect();
         let rh = self.px(44.);
         let h = self.px(12.) + rows.len().max(1) as i32 * rh;
-        let (x, y, w) = (under.left, under.bottom + self.px(6.), under.right - under.left);
+        let (x, y, w) = (under.left, under.bottom + self.px(6.), self.px(400.));
+        // Nothing behind the list answers the mouse.
+        self.hits.push((rect(x, y, w, h), Act::Search));
         self.popup(cv, rect(x, y, w, h), 14.);
         if rows.is_empty() { cv.text("Rien ne correspond.", f.small, th().muted, rect(x + self.px(16.), y + self.px(6.), w, rh), L); }
         let mut ry = y + self.px(6.);
-        for (icon, name, kind, act) in rows {
+        self.choice = self.choice.min(rows.len().saturating_sub(1));
+        for (i, (icon, name, kind, act)) in rows.into_iter().enumerate() {
+            if i == self.choice { cv.rrect((x + self.px(4.)) as f32, ry as f32, (w - self.px(8.)) as f32, rh as f32, 11. * s, th().teal, TINT_A * 0.8); }
+            self.results.push(act);
             if let Some(ic) = &icon { pic(cv, imgs, ver, ic, x + self.px(12.), ry + self.px(6.), self.px(32.), 7. * s, 1.); }
-            cv.text(&name, f.bold, th().ink, rect(x + self.px(54.), ry, w - self.px(200.), rh), L);
-            cv.text(&kind, f.small, th().muted, RECT { left: x + w - self.px(190.), top: ry, right: x + w - self.px(14.), bottom: ry + rh }, DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
+            cv.text(&name, f.bold, th().ink, rect(x + self.px(54.), ry, w - self.px(210.), rh), L);
+            cv.text(&kind, f.small, th().muted, RECT { left: x + w - self.px(150.), top: ry, right: x + w - self.px(14.), bottom: ry + rh }, DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
             self.hits.push((rect(x + self.px(4.), ry, w - self.px(8.), rh), act));
             ry += rh;
         }
@@ -656,13 +752,19 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
         top + self.px(160.)
     }
 
+    /// Asks for the ten players of the latest games, a few at a time: each answer repaints the page, which asks for the next ones.
+    fn want_games(&mut self, st: &State, p: &crate::library::Profile) {
+        let missing = p.games.iter().take(60).filter(|g| g.id != 0 && !st.game_details.contains_key(&g.id) && !st.failed.contains_key(&format!("game-{}", g.id)));
+        self.wants.extend(missing.take(6).map(|g| Want::Game(g.id)));
+    }
+
     /// You and your friends: the same averages side by side, ranked by the week, and how you do together. Returns the next y.
     fn friends_rank(&mut self, cc: &mut Canvas, st: &State, p: &crate::library::Profile, mut y: i32) -> i32 {
         let f = self.f;
         match &st.friends {
             None => self.wants.push(Want::Friends),
             Some(list) => {
-                for g in &p.games { if !st.game_details.contains_key(&g.id) { self.wants.push(Want::Game(g.id)); } }
+                self.want_games(st, p);
                 let mut rows: Vec<(String, &crate::library::Profile, Option<(u32, u32)>)> = vec![("Toi".to_string(), p, None)];
                 // Favorite friends first, then the client's order.
                 let mut order: Vec<_> = list.iter().enumerate().collect();
@@ -715,31 +817,51 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
     /// The Game page between games: the player's own numbers, their three mains, and the friends ranking.
     fn home(&mut self, cc: &mut Canvas, st: &State, d: &Data, p: &crate::library::Profile, imgs: &mut Images, ver: &str, top: i32) -> i32 {
         let f = self.f;
-        let fr = |x: f32| format!("{x:.1}").replace('.', ",");
         let mut y = top;
         let rift: Vec<crate::library::GameRow> = p.games.iter().filter(|g| crate::insights::rift(g)).cloned().collect();
-        // The numbers that tell how it goes lately, colored against the player's rank.
+        self.want_games(st, p);
         let refs: Vec<&crate::library::GameRow> = rift.iter().collect();
-        let (n, wr, kda, cs, deaths, vision) = crate::recap::averages(&refs);
-        if n > 0 {
-            let tier = p.ranks.iter().find(|r| r.queue == "Solo/Duo").map(|r| r.tier.clone()).unwrap_or_default();
-            let b = crate::recap::bench(&tier);
-            let dmg = rift.iter().map(|g| g.dmg as f32).sum::<f32>() / rift.iter().map(|g| g.duration as f32 / 60.).sum::<f32>().max(1.);
-            // CS says nothing about a support or a jungler.
-            let farms = !matches!(crate::insights::roles(&rift).first().map(|r| r.0), Some("Support" | "Jungle"));
-            let vs = |v: f32, target: f32| if v >= target { th().green } else { th().red };
-            let tiles = [("Victoires", pct(wr), wr_color(wr)), ("KDA", fr(kda), vs(kda, b.kda)), ("CS/min", fr(cs), if farms { vs(cs, b.cs_min) } else { th().ink }), ("Morts/partie", fr(deaths), vs(b.deaths, deaths)), ("Vision/min", fr(vision), vs(vision, b.vision_min)), ("Dégâts/min", thousands(dmg as u32), th().ink)];
-            let h = self.px(92.);
-            self.card_bg(cc, rect(0, y, cc.w, h));
-            self.head(cc, &format!("Tes stats ({n} dernières parties)"), rect(self.px(16.), y + self.px(12.), cc.w, self.px(16.)));
-            let tw = (cc.w - self.px(32.)) / tiles.len() as i32;
-            for (i, (label, value, col)) in tiles.iter().enumerate() {
-                let x = self.px(16.) + i as i32 * tw;
-                cc.text(value, f.big, *col, rect(x, y + self.px(38.), tw, self.px(24.)), L);
-                cc.text(label, f.small, th().muted, rect(x, y + self.px(62.), tw, self.px(18.)), L);
-            }
-            y += h + self.px(12.);
+        let solo = p.ranks.iter().find(|r| r.queue == "Solo/Duo");
+        let tier = p.ranks.iter().find(|r| !r.tier.is_empty()).map(|r| r.tier.clone()).unwrap_or_default();
+        // Three cards: where the player stands, how today goes, what to work on.
+        let (gap, h) = (self.px(12.), self.px(126.));
+        let w3 = (cc.w - 2 * gap) / 3;
+        for i in 0..3 { self.card_bg(cc, rect(i * (w3 + gap), y, w3, h)); }
+        if let Some(r) = solo {
+            self.rank_line(cc, imgs, ver, r, true, self.px(18.), y + self.px(14.), w3 - self.px(36.), th().ink, th().muted, false);
+            let next = match r.division.as_str() { "IV" => "III", "III" => "II", "II" => "I", _ => "" };
+            if !next.is_empty() { cc.text(&format!("Encore {} LP avant {} {next}", (100 - r.lp).max(1), tier_fr(&r.tier)), f.small, th().ink, rect(self.px(18.), y + h - self.px(28.), w3 - self.px(36.), self.px(18.)), L); }
         }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+        let day = |ms: i64| (ms / 60_000 + crate::insights::local_bias()).div_euclid(1440);
+        let today: Vec<&crate::library::GameRow> = p.games.iter().filter(|g| !g.remake && day(g.created_ms as i64) == day(now)).collect();
+        let tx = w3 + gap + self.px(18.);
+        self.head(cc, "Aujourd'hui", rect(tx, y + self.px(14.), w3 - self.px(36.), self.px(18.)));
+        let wins = today.iter().filter(|g| g.win).count();
+        if today.is_empty() { cc.text("Pas encore de partie aujourd'hui.", f.small, th().muted, rect(tx, y + self.px(44.), w3 - self.px(36.), self.px(20.)), L); } else {
+            cc.text(&format!("{wins} V · {} D", today.len() - wins), f.huge, if 2 * wins >= today.len() { th().green } else { th().red }, rect(tx, y + self.px(36.), w3 - self.px(36.), self.px(34.)), L);
+            let (_, _, kda, _, _, _) = crate::recap::averages(&today);
+            let mins = today.iter().map(|g| g.duration).sum::<u32>() / 60;
+            cc.text(&format!("KDA {kda:.2} · {} h {:02} de jeu", mins / 60, mins % 60).replace('.', ","), f.small, th().muted, rect(tx, y + self.px(72.), w3 - self.px(36.), self.px(18.)), L);
+        }
+        let (streak, _) = crate::insights::streaks(&rift);
+        if streak.abs() >= 2 { cc.text(&if streak > 0 { format!("{streak} victoires d'affilée") } else { format!("{} défaites d'affilée", -streak) }, f.small, if streak > 0 { th().green } else { th().red }, rect(tx, y + h - self.px(28.), w3 - self.px(36.), self.px(18.)), L); }
+        let wx = 2 * (w3 + gap) + self.px(18.);
+        self.head(cc, "À travailler", rect(wx, y + self.px(14.), w3 - self.px(36.), self.px(18.)));
+        // CS says nothing about a support or a jungler.
+        let farms = !matches!(crate::insights::roles(&rift).first().map(|r| r.0), Some("Support" | "Jungle"));
+        match crate::recap::focus(&refs, &tier, farms) {
+            Some((name, v, b)) => {
+                let two = |x: f32| format!("{x:.2}").replace('.', ",");
+                cc.text(&format!("{} {}", crate::i18n::tr(name), two(v)), f.big, th().red, rect(wx, y + self.px(40.), w3 - self.px(36.), self.px(28.)), L);
+                cc.text(&format!("Repère de ton rang : {}", two(b)), f.small, th().muted, rect(wx, y + self.px(72.), w3 - self.px(36.), self.px(18.)), L);
+                cc.text(&format!("Sur tes {} dernières parties", refs.len()), f.small, th().muted, rect(wx, y + h - self.px(28.), w3 - self.px(36.), self.px(18.)), L);
+            }
+            None => cc.text(if refs.is_empty() { "Joue une partie sur la Faille pour le savoir." } else { "Rien sous les repères de ton rang." }, f.small, th().muted, rect(wx, y + self.px(44.), w3 - self.px(36.), self.px(20.)), L),
+        }
+        y += h + gap;
+        let fh = self.figures(cc, st, &refs, &tier, &format!("Tes stats ({} dernières parties)", refs.len()), y);
+        if fh > 0 { y += fh + gap; }
         let mains = crate::insights::mains(&rift, &p.mastery);
         let gap = self.px(12.);
         let cw = (cc.w - 2 * gap) / 3;
@@ -748,6 +870,12 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
             if let Some(c) = d.champ_by_key(*key) { self.main_card(cc, st, p, c, imgs, ver, rect(i as i32 * (cw + gap), y, cw, ch)); }
         }
         if !mains.is_empty() { y += ch + gap; }
+        if !p.games.is_empty() {
+            self.head(cc, "Dernières parties", rect(0, y + self.px(4.), cc.w, self.px(18.)));
+            y += self.px(30.);
+            for g in p.games.iter().take(5) { y += self.match_row(cc, st, d, g, &tier, imgs, ver, y); }
+            y += self.px(4.);
+        }
         self.friends_rank(cc, st, p, y)
     }
 
@@ -1102,12 +1230,12 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
             y1 += h + gap;
         }
         if let (Some(p), Some(enemy)) = (&st.profile, v.lane_enemy.as_ref().and_then(|l| d.champs.get(&l.0))) {
-            for g in &p.games { if !st.game_details.contains_key(&g.id) { self.wants.push(Want::Game(g.id)); } }
+            self.want_games(st, p);
             let (n, w) = crate::insights::vs_champ(&p.games, &st.game_details, enemy.key);
             let h = self.px(64.);
             self.card_bg(cc, rect(0, y1, c1, h));
             self.head(cc, &format!("Toi contre {}", enemy.name), rect(self.px(12.), y1 + self.px(9.), c1, self.px(15.)));
-            let line = if n == 0 { "Aucune partie contre lui dans tes 20 dernières.".to_string() } else { format!("{n} {} sur tes 20 dernières · {w} V / {} D", if n > 1 { "parties" } else { "partie" }, n - w) };
+            let line = if n == 0 { "Aucune partie contre lui récemment.".to_string() } else { format!("{n} {} récemment · {w} V / {} D", if n > 1 { "parties" } else { "partie" }, n - w) };
             cc.text(&line, f.small, if n == 0 { th().muted } else { wr_color(w as f32 / n as f32) }, rect(self.px(12.), y1 + self.px(34.), c1 - self.px(24.), self.px(20.)), L);
             y1 += h + gap;
         }
@@ -1275,9 +1403,9 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
         let tiers = self.tiers_for(st, rank);
         let mut x = 0;
         for (i, (name, _)) in ROLES.iter().enumerate() { x += self.chip(cc, x, top + self.px(3.), name, self.role == i, Act::Role(i)); }
-        let q = self.query.to_lowercase();
+        let q = fold(&self.query);
         let role = ROLES[self.role].1;
-        let mut list: Vec<&crate::data::Champ> = d.champs.values().filter(|c| q.is_empty() || c.name.to_lowercase().contains(&q) || c.id.to_lowercase().contains(&q))
+        let mut list: Vec<&crate::data::Champ> = d.champs.values().filter(|c| q.is_empty() || matches(&c.name, &q).is_some() || fold(&c.id).contains(&q))
             .filter(|c| role.is_empty() || tiers.as_ref().map(|t| t.iter().any(|r| r.key == c.key && r.position == role)).unwrap_or(true)).collect();
         let fav = |c: &crate::data::Champ| st.settings.favorites.contains(&c.id);
         list.sort_by(|a, b| fav(b).cmp(&fav(a)).then(a.name.cmp(&b.name)));
@@ -1516,12 +1644,12 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
         let s = self.scale;
         let mut x = 0;
         for (i, name) in CATS.iter().enumerate() { x += self.chip(cc, x, top + self.px(3.), name, self.cat == i, Act::Cat(i)); }
-        let q = self.query.to_lowercase();
+        let q = fold(&self.query);
         let cat = |it: &crate::data::Item| -> usize {
             if it.tags.iter().any(|t| t == "Boots") { 2 } else if it.into.is_empty() && it.gold >= 2000 { 1 } else if !it.into.is_empty() { 3 } else { 4 }
         };
         let mut list: Vec<(u32, &crate::data::Item)> = d.items.iter().filter(|(_, it)| it.shop).map(|(k, it)| (*k, it))
-            .filter(|(_, it)| self.cat == 0 || cat(it) == self.cat).filter(|(_, it)| q.is_empty() || it.name.to_lowercase().contains(&q)).collect();
+            .filter(|(_, it)| self.cat == 0 || cat(it) == self.cat).filter(|(_, it)| q.is_empty() || matches(&it.name, &q).is_some()).collect();
         list.sort_by(|a, b| cat(a.1).cmp(&cat(b.1)).then(b.1.gold.cmp(&a.1.gold)).then(a.1.name.cmp(&b.1.name)));
         let side = self.px(320.);
         let gw = cc.w - side - self.px(16.);
@@ -1613,6 +1741,136 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
         self.profile_of(cc, st, &p, true, imgs, ver, top)
     }
 
+    /// A queue's rank: its medal, tier and LP, the record, and how far the next division is.
+    #[allow(clippy::too_many_arguments)]
+    fn rank_line(&self, cc: &mut Canvas, imgs: &mut Images, ver: &str, r: &crate::library::RankLine, own: bool, x: i32, y: i32, w: i32, ink: u32, soft: u32, on_art: bool) {
+        let (f, s) = (self.f, self.scale);
+        let medal = if r.tier.is_empty() { 0 } else { self.px(64.) };
+        if medal > 0 {
+            // OP.GG's medals have wide clear margins: drawn larger than their place, the medal itself fills it.
+            let size = self.px(84.);
+            if let Some(im) = imgs.get(&Icon::Url(format!("https://opgg-static.akamaized.net/images/medals_new/{}.png", r.tier.to_lowercase())), ver, size) { cc.image(x - self.px(12.), y - self.px(4.), im, 0., 1.); }
+        }
+        let (tx, tw) = (x + medal, w - medal - self.px(6.));
+        cc.text(&r.queue, f.tiny, soft, rect(tx, y, tw, self.px(16.)), L);
+        if r.tier.is_empty() { cc.text("Non classé", f.bold, soft, rect(tx, y + self.px(18.), tw, self.px(22.)), L); return; }
+        let col = if on_art { tier_raw(&r.tier) } else { tier_color(&r.tier) };
+        cc.text(&format!("{} {} · {} LP", tier_fr(&r.tier), r.division, r.lp).replace("  ", " "), f.bold, col, rect(tx, y + self.px(16.), tw, self.px(22.)), L);
+        let games = r.wins + r.losses;
+        // The client hides other players' losses: no win rate from a zero that is not one.
+        let line = if !own && r.losses == 0 { format!("{} V", r.wins) } else { format!("{} V / {} D · {}", r.wins, r.losses, if games > 0 { pct(r.wins as f32 / games as f32) } else { "-".into() }) };
+        cc.text(&line, f.small, ink, rect(tx, y + self.px(37.), tw, self.px(18.)), L);
+        // LP on the way to the next division; Master and above have none.
+        if !r.division.is_empty() {
+            cc.rrect(tx as f32, (y + self.px(59.)) as f32, tw as f32, 4. * s, 2. * s, ink, 0.18);
+            cc.rrect(tx as f32, (y + self.px(59.)) as f32, (tw as f32 * r.lp as f32 / 100.).clamp(4. * s, tw as f32), 4. * s, 2. * s, col, 1.);
+        }
+        if let Some((t, d)) = &r.best { cc.text(&format!("Record : {} {d}", tier_fr(t)), f.tiny, soft, rect(tx, y + self.px(64.), tw, self.px(16.)), L); }
+    }
+
+    /// The figures of a set of games in tiles: value, name, and the rank's benchmark or a detail under it. Returns the height used.
+    fn figures(&mut self, cc: &mut Canvas, st: &State, games: &[&crate::library::GameRow], tier: &str, title: &str, y: i32) -> i32 {
+        let f = self.f;
+        let fr = |x: f32| format!("{x:.1}").replace('.', ",");
+        let (n, wr, kda, cs, deaths, vision) = crate::recap::averages(games);
+        if n == 0 { return 0; }
+        let b = crate::recap::bench(tier);
+        let (nf, mins) = (n as f32, games.iter().map(|g| g.duration as f32 / 60.).sum::<f32>().max(1.));
+        let per_min = |v: fn(&crate::library::GameRow) -> u32| games.iter().map(|g| v(g)).sum::<u32>() as f32 / mins;
+        let avg = |v: fn(&crate::library::GameRow) -> u32| games.iter().map(|g| v(g)).sum::<u32>() as f32 / nf;
+        let shares: Vec<(f32, f32)> = games.iter().filter_map(|g| crate::insights::share(g, st.game_details.get(&g.id)?)).collect();
+        let mean = |k: fn(&(f32, f32)) -> f32| if shares.is_empty() { "…".to_string() } else { format!("{:.0} %", shares.iter().map(k).sum::<f32>() * 100. / shares.len() as f32) };
+        // CS says nothing about a support or a jungler.
+        let owned: Vec<crate::library::GameRow> = games.iter().map(|g| (*g).clone()).collect();
+        let farms = !matches!(crate::insights::roles(&owned).first().map(|r| r.0), Some("Support" | "Jungle"));
+        let vs = |ok: bool| if ok { th().green } else { th().red };
+        let mark = |v: f32| format!("repère {}", fr(v));
+        let wins = games.iter().filter(|g| g.win).count();
+        let multis = games.iter().fold([0u32; 4], |t, g| [0, 1, 2, 3].map(|i| t[i] + g.multis[i]));
+        let best = ["penta", "quadra", "triple", "double"].iter().zip(multis.iter().rev()).find(|x| *x.1 > 0).map(|(name, k)| format!("{k} {name}{}", if *k > 1 { "s" } else { "" })).unwrap_or_else(|| "-".into());
+        let bloods = games.iter().filter(|g| g.first_blood).count();
+        let tiles: [(&str, String, u32, String); 12] = [
+            ("Victoires", pct(wr), wr_color(wr), format!("{wins} V / {} D", n - wins)),
+            ("KDA", format!("{kda:.2}").replace('.', ","), vs(kda >= b.kda), format!("{} / {} / {}", fr(avg(|g| g.k)), fr(deaths), fr(avg(|g| g.a)))),
+            ("CS/min", fr(cs), if farms { vs(cs >= b.cs_min) } else { th().ink }, if farms { mark(b.cs_min) } else { format!("{:.0} par partie", avg(|g| g.cs)) }),
+            ("Participation", mean(|x| x.0), th().ink, "kills de l'équipe".into()),
+            ("Dégâts/min", thousands(per_min(|g| g.dmg) as u32), th().ink, format!("{} de l'équipe", mean(|x| x.1))),
+            ("Or/min", thousands(per_min(|g| g.gold) as u32), th().ink, format!("{} par partie", thousands(avg(|g| g.gold) as u32))),
+            ("Vision/min", format!("{vision:.2}").replace('.', ","), vs(vision >= b.vision_min), mark(b.vision_min)),
+            ("Morts/partie", fr(deaths), vs(deaths <= b.deaths), mark(b.deaths)),
+            ("Dégâts subis/min", thousands(per_min(|g| g.taken) as u32), th().ink, format!("{} aux objectifs", thousands(avg(|g| g.objectives) as u32))),
+            ("Balises/partie", fr(avg(|g| g.wards)), th().ink, format!("{} de contrôle", fr(avg(|g| g.pinks)))),
+            ("Meilleur multikill", best, th().ink, format!("{} doubles, {} triples", multis[0], multis[1])),
+            ("Premier sang", format!("{bloods}"), th().ink, format!("{:.0} % des parties", bloods as f32 * 100. / nf)),
+        ];
+        let (cols, th_) = (6, self.px(74.));
+        let h = self.px(44.) + 2 * th_;
+        self.card_bg(cc, rect(0, y, cc.w, h));
+        self.head(cc, title, rect(self.px(18.), y + self.px(12.), cc.w / 2, self.px(18.)));
+        cc.text(&format!("{:.0} min en moyenne · {:.0} h de jeu", mins / nf, mins / 60.), f.small, th().muted, RECT { left: cc.w / 2, top: y + self.px(12.), right: cc.w - self.px(18.), bottom: y + self.px(30.) }, DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
+        let tw = (cc.w - self.px(36.)) / cols;
+        for (i, (label, value, col, sub)) in tiles.iter().enumerate() {
+            let (x, ty) = (self.px(18.) + i as i32 % cols * tw, y + self.px(38.) + i as i32 / cols * th_);
+            cc.text(label, f.tiny, th().muted, rect(x, ty, tw - self.px(6.), self.px(16.)), L);
+            cc.text(value, f.big, *col, rect(x, ty + self.px(16.), tw - self.px(6.), self.px(26.)), L);
+            cc.text(sub, f.tiny, th().muted, rect(x, ty + self.px(42.), tw - self.px(6.), self.px(16.)), L);
+        }
+        h
+    }
+
+    /// One game of the history, a click opens it. Returns the height used.
+    fn match_row(&mut self, cc: &mut Canvas, st: &State, d: &Data, g: &crate::library::GameRow, tier: &str, imgs: &mut Images, ver: &str, y: i32) -> i32 {
+        let (f, s) = (self.f, self.scale);
+        let rh = self.px(74.);
+        if y + rh < 0 || y > cc.h { return rh; }
+        let h = rh - self.px(8.);
+        let col = if g.remake { th().muted } else if g.win { th().blue } else { th().red };
+        cc.pane(0., y as f32, cc.w as f32, h as f32, 13. * s, col, if dark() { 0.13 } else { 0.16 }, col, 0.35, s);
+        cc.rrect(self.px(8.) as f32, (y + self.px(12.)) as f32, 3. * s, (h - self.px(24.)) as f32, 1.5 * s, col, 1.);
+        let line = |cc: &mut Canvas, t: &str, font: HFONT, c: u32, x: f32, top: f32, w: f32| cc.text(t, font, c, rect(self.px(x), y + self.px(top), self.px(w), self.px(18.)), L);
+        line(cc, if g.remake { "Annulée" } else if g.win { "Victoire" } else { "Défaite" }, f.bold, col, 20., 7., 76.);
+        // The recap's note, on the Rift only: its benchmarks come from there.
+        if crate::insights::rift(g) {
+            let n = crate::recap::game_score(g, tier);
+            line(cc, &format!("note {n}"), f.small, if n >= 60 { th().green } else if n >= 40 { th().gold } else { th().red }, 96., 7., 60.);
+        }
+        line(cc, crate::library::queue_name(g.queue), f.small, th().ink, 20., 25., 136.);
+        line(cc, &[ago(g.created_ms), format!("{} min", g.duration / 60)].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · "), f.tiny, th().muted, 20., 43., 136.);
+        if let Some(c) = d.champ_by_key(g.champ) { pic(cc, imgs, ver, &Icon::Champ(c.id.clone()), self.px(160.), y + self.px(9.), self.px(48.), 10. * s, 1.); }
+        for (i, sp) in g.spells.iter().enumerate() { if let Some(id) = d.spell_ids.get(sp) { pic(cc, imgs, ver, &Icon::Spell(id.clone()), self.px(213.), y + self.px(9.) + i as i32 * self.px(25.), self.px(23.), 4. * s, 1.); } }
+        for (i, ru) in g.runes.iter().enumerate() { if let Some(p) = d.rune_icons.get(ru) { pic(cc, imgs, ver, &Icon::Rune(p.clone()), self.px(239.), y + self.px(9.) + i as i32 * self.px(25.), self.px(23.), 4. * s, 1.); } }
+        let mins = (g.duration as f32 / 60.).max(1.);
+        line(cc, &format!("{} / {} / {}", g.k, g.d, g.a), f.bold, th().ink, 274., 7., 92.);
+        line(cc, &format!("KDA {:.2}", (g.k + g.a) as f32 / g.d.max(1) as f32).replace('.', ","), f.small, th().muted, 274., 25., 92.);
+        if let Some(m) = ["Double", "Triple", "Quadra", "Penta"].get((g.multi as usize).wrapping_sub(2)) { line(cc, m, f.tiny, th().gold, 274., 43., 92.); }
+        let share = st.game_details.get(&g.id).and_then(|l| crate::insights::share(g, l));
+        line(cc, &format!("{} CS · {:.1}/min", g.cs, g.cs as f32 / mins).replace('.', ","), f.small, th().ink, 370., 7., 122.);
+        line(cc, &share.map(|x| format!("Participation {:.0} %", x.0 * 100.)).unwrap_or_default(), f.small, th().muted, 370., 25., 122.);
+        line(cc, &format!("Vision {} · niv. {}", g.vision, g.level), f.tiny, th().muted, 370., 43., 122.);
+        line(cc, &format!("{} dégâts", thousands(g.dmg)), f.small, th().ink, 496., 7., 116.);
+        line(cc, &share.map(|x| format!("{:.0} % de l'équipe", x.1 * 100.)).unwrap_or_default(), f.small, th().muted, 496., 25., 116.);
+        line(cc, &format!("{} po", thousands(g.gold)), f.tiny, th().muted, 496., 43., 116.);
+        // Both teams, the player's own champion framed.
+        if let Some(l) = st.game_details.get(&g.id) {
+            let size = self.px(21.);
+            for (t, team) in [100, 200].into_iter().enumerate() {
+                for (i, p) in l.iter().filter(|p| p.team == team).take(5).enumerate() {
+                    let (x, ty) = (self.px(616.) + i as i32 * (size + self.px(2.)), y + self.px(10.) + t as i32 * self.px(24.));
+                    if let Some(c) = d.champ_by_key(p.champ) { pic(cc, imgs, ver, &Icon::Champ(c.id.clone()), x, ty, size, 4. * s, if p.champ == g.champ { 1. } else { 0.75 }); }
+                    if p.champ == g.champ { cc.rrect(x as f32, (ty + size) as f32, size as f32, 2. * s, s, col, 1.); }
+                }
+            }
+        }
+        let slot = self.px(29.);
+        let mut ix = cc.w - 7 * (slot + self.px(3.)) - self.px(9.);
+        for &it in &g.items {
+            if it == 0 { cc.rrect(ix as f32, (y + self.px(18.)) as f32, slot as f32, slot as f32, 6. * s, th().ink, SLOT_A); } else { pic(cc, imgs, ver, &Icon::Item(it), ix, y + self.px(18.), slot, 6. * s, 1.); }
+            ix += slot + self.px(3.);
+        }
+        if g.id != 0 { self.hc(rect(0, y, cc.w, h), Act::Game(g.id)); }
+        rh
+    }
+
     fn profile_of(&mut self, cc: &mut Canvas, st: &State, p: &crate::library::Profile, own: bool, imgs: &mut Images, ver: &str, top: i32) -> i32 {
         let f = self.f;
         let s = self.scale;
@@ -1624,28 +1882,27 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
         for g in &p.games { match count.iter_mut().find(|c| c.0 == g.champ) { Some(c) => c.1 += 1, None => count.push((g.champ, 1)) } }
         let main = count.iter().max_by_key(|c| c.1).and_then(|c| d.champ_by_key(c.0)).map(|c| c.id.clone());
         let head = (cc.w as f32 * 0.145) as i32;
-        let banner = main.as_ref().and_then(|m| imgs.get(&Icon::Splash(m.clone()), ver, cc.w).map(|im| { cc.image(0, y, im, 8. * s, 1.); true })).unwrap_or(false);
+        let banner = main.as_ref().and_then(|m| imgs.get(&Icon::Splash(m.clone()), ver, cc.w).map(|im| { cc.image(0, y, im, CARD_R * s, 1.); true })).unwrap_or(false);
         let (name_col, sub_col) = if banner {
-            for i in 0..cc.w { let k = 1. - i as f32 / cc.w as f32; cc.rrect(i as f32, y as f32, 1., head as f32, 0., 0x0B0D10, 0.35 + 0.5 * k); }
+            let r = CARD_R * s;
+            for i in 0..cc.w {
+                let k = 1. - i as f32 / cc.w as f32;
+                // The shade follows the art's rounded corners.
+                let out = (r - (i as f32 + 0.5).min(cc.w as f32 - i as f32 - 0.5)).max(0.);
+                let inset = r - (r * r - out * out).max(0.).sqrt();
+                cc.rrect(i as f32, y as f32 + inset, 1., head as f32 - 2. * inset, 0., 0x0B0D10, 0.35 + 0.5 * k);
+            }
             (0xFFFFFF, 0xD5DAE0)
         } else { self.card_bg(cc, rect(0, y, cc.w, head)); (th().ink, th().muted) };
         pic(cc, imgs, ver, &Icon::Profile(p.icon), self.px(18.), y + (head - self.px(72.)) / 2, self.px(72.), 36. * s, 1.);
         cc.text(if st.settings.streamer { if own { "Ton profil" } else { "Un pote" } } else { &p.name }, f.huge, name_col, rect(self.px(106.), y + head / 2 - self.px(30.), self.px(300.), self.px(32.)), L);
         cc.text(&format!("Niveau {}{}", p.level, main.as_ref().filter(|_| banner).and_then(|m| d.champs.get(m)).map(|c| format!(" · main {}", c.name)).unwrap_or_default()), f.body, sub_col, rect(self.px(106.), y + head / 2 + self.px(4.), self.px(300.), self.px(20.)), L);
         if own { self.button(cc, rect(cc.w - self.px(136.), y + head / 2 - self.px(17.), self.px(118.), self.px(34.)), "Actualiser", Act::Refresh); }
-        let mut rx = self.px(400.);
+        let mut rx = self.px(392.);
         for r in &p.ranks {
-            let rw = self.px(190.);
-            if rx + rw > cc.w - if own { self.px(150.) } else { 0 } { break; }
-            let ry = y + head / 2 - self.px(34.);
-            cc.text(&r.queue, f.tiny, sub_col, rect(rx, ry, rw, self.px(16.)), L);
-            if r.tier.is_empty() { cc.text("Non classé", f.bold, sub_col, rect(rx, ry + self.px(18.), rw, self.px(22.)), L); } else {
-                cc.text(&format!("{} {} · {} LP", tier_fr(&r.tier), r.division, r.lp), f.bold, if banner { tier_raw(&r.tier) } else { tier_color(&r.tier) }, rect(rx, ry + self.px(18.), rw, self.px(22.)), L);
-                let games = r.wins + r.losses;
-                // The client hides other players' losses: no win rate from a zero that is not one.
-                let line = if !own && r.losses == 0 { format!("{} V", r.wins) } else { format!("{} V / {} D · {}", r.wins, r.losses, if games > 0 { pct(r.wins as f32 / games as f32) } else { "-".into() }) };
-                cc.text(&line, f.small, name_col, rect(rx, ry + self.px(42.), rw, self.px(18.)), L);
-            }
+            let rw = self.px(222.);
+            if rx + rw > cc.w - if own { self.px(142.) } else { 0 } { break; }
+            self.rank_line(cc, imgs, ver, r, own, rx, y + head / 2 - self.px(38.), rw, name_col, sub_col, banner);
             rx += rw;
         }
         y += head + self.px(12.);
@@ -1678,15 +1935,27 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
             }
             y += ch + self.px(12.);
         }
+        self.want_games(st, p);
+        // Everything below counts the chosen games only: ARAM figures would blur those of the Rift.
+        let mut x = 0;
+        for (i, name) in ["Faille", "Solo/Duo", "Flex", "ARAM", "Toutes"].into_iter().enumerate() {
+            let n = p.games.iter().filter(|g| crate::insights::keep(g, i)).count();
+            x += self.chip(cc, x, y, &format!("{} · {n}", crate::i18n::tr(name)), self.filter == i, Act::Queue(i)) + self.px(4.);
+        }
+        y += self.px(40.);
+        let everything = p;
+        let chosen = crate::library::Profile { games: p.games.iter().filter(|g| crate::insights::keep(g, self.filter)).cloned().collect(), ..p.clone() };
+        let p = &chosen;
         if p.games.is_empty() {
-            cc.text("Pas encore de parties dans l'historique.", f.body, th().muted, rect(0, y, cc.w, self.px(30.)), L);
+            cc.text("Pas encore de parties de ce type.", f.body, th().muted, rect(0, y, cc.w, self.px(30.)), L);
             return y + self.px(30.);
         }
 
         // You against your rank, and this week against the last.
         let all: Vec<&crate::library::GameRow> = p.games.iter().collect();
         let (n, wr, kda, cs, deaths, vision) = crate::recap::averages(&all);
-        let tier = p.ranks.first().map(|r| r.tier.clone()).unwrap_or_default();
+        let tier = p.ranks.iter().find(|r| !r.tier.is_empty()).map(|r| r.tier.clone()).unwrap_or_default();
+        y += self.figures(cc, st, &all, &tier, &format!("Tes stats ({n} dernières parties)"), y) + self.px(12.);
         let b = crate::recap::bench(&tier);
         let half = (cc.w - self.px(12.)) / 2;
         let bh = self.px(206.);
@@ -1733,25 +2002,6 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
         }
         y += bh + self.px(12.);
 
-        // More detail, and how it moves game after game.
-        let mins: f32 = p.games.iter().map(|g| g.duration as f32 / 60.).sum::<f32>().max(1.);
-        let per_min = |f: fn(&crate::library::GameRow) -> u32| p.games.iter().map(f).sum::<u32>() as f32 / mins;
-        let ranked = p.games.iter().filter(|g| g.queue == 420 || g.queue == 440).count();
-        let facts = [
-            ("Dégâts/min", format!("{:.0}", per_min(|g| g.dmg))), ("Or/min", format!("{:.0}", per_min(|g| g.gold))),
-            ("Vision/min", format!("{:.2}", per_min(|g| g.vision)).replace('.', ",")), ("Durée moyenne", format!("{:.0} min", mins / p.games.len() as f32)),
-            ("Parties classées", format!("{ranked} sur {}", p.games.len())), ("Meilleur KDA", p.games.iter().map(|g| (g.k + g.a) as f32 / g.d.max(1) as f32).fold(0., f32::max).to_string().chars().take(4).collect::<String>().replace('.', ",")),
-        ];
-        let fh = self.px(84.);
-        self.card_bg(cc, rect(0, y, cc.w, fh));
-        self.head(cc, "En détail", rect(self.px(16.), y + self.px(12.), cc.w, self.px(16.)));
-        let fw = (cc.w - self.px(32.)) / facts.len() as i32;
-        for (i, (label, value)) in facts.iter().enumerate() {
-            let x = self.px(16.) + i as i32 * fw;
-            cc.text(value, f.big, th().ink, rect(x, y + self.px(32.), fw, self.px(26.)), L);
-            cc.text(label, f.small, th().muted, rect(x, y + self.px(58.), fw, self.px(18.)), L);
-        }
-        y += fh + self.px(12.);
         // Roles, streaks and the best time of day, from the same games.
         let third = (cc.w - 2 * self.px(12.)) / 3;
         let ch = self.px(170.);
@@ -1795,7 +2045,7 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
             cc.text(&t, f.small, c, RECT { left: hx, top: ry, right: hx + third - self.px(14.), bottom: ry + self.px(20.) }, DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
         }
         y += ch + self.px(12.);
-        if own { y = self.friends_rank(cc, st, p, y); }
+        if own { y = self.friends_rank(cc, st, everything, y); }
         // Charts: CS/min and KDA per game, oldest to newest; win rate by champion.
         let chrono: Vec<&crate::library::GameRow> = p.games.iter().rev().collect();
         let cs_series: Vec<f32> = chrono.iter().map(|g| g.cs as f32 / (g.duration as f32 / 60.).max(1.)).collect();
@@ -1827,13 +2077,13 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
         let mut champs: Vec<(u32, Vec<&crate::library::GameRow>)> = Vec::new();
         for g in &p.games { match champs.iter_mut().find(|c| c.0 == g.champ) { Some(c) => c.1.push(g), None => champs.push((g.champ, vec![g])) } }
         champs.sort_by(|a, b| b.1.len().cmp(&a.1.len()));
-        let rows_n = champs.len().min(6) as i32;
+        let rows_n = champs.len().min(8) as i32;
         let table_h = self.px(40.) + rows_n * self.px(44.);
         self.card_bg(cc, rect(0, y, cc.w, table_h));
         self.head(cc, &format!("Tes champions ({} dernières parties)", p.games.len()), rect(self.px(16.), y + self.px(12.), cc.w, self.px(16.)));
-        let cols = [self.px(16.), self.px(250.), self.px(370.), self.px(490.), self.px(610.)];
+        let cols = [self.px(16.), self.px(220.), self.px(320.), self.px(410.), self.px(570.), self.px(680.), self.px(810.)];
         let mut ry = y + self.px(36.);
-        for (key, games) in champs.iter().take(6) {
+        for (key, games) in champs.iter().take(8) {
             let (n, wr, kda, cs, deaths, _) = crate::recap::averages(games);
             if let Some(c) = d.champ_by_key(*key) {
                 pic(cc, imgs, ver, &Icon::Champ(c.id.clone()), cols[0], ry + self.px(4.), self.px(34.), 8. * s, 1.);
@@ -1842,8 +2092,12 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
             }
             cc.text(&format!("{n} parties"), f.small, th().muted, rect(cols[1], ry, self.px(110.), self.px(42.)), L);
             cc.text(&pct(wr), f.bold, wr_color(wr), rect(cols[2], ry, self.px(110.), self.px(42.)), L);
-            cc.text(&format!("KDA {:.1} · {:.1} morts", kda, deaths).replace('.', ","), f.small, th().ink, rect(cols[3], ry, self.px(130.), self.px(42.)), L);
+            cc.text(&format!("KDA {:.2} · {:.1} morts", kda, deaths).replace('.', ","), f.small, th().ink, rect(cols[3], ry, self.px(130.), self.px(42.)), L);
             cc.text(&format!("{:.1} CS/min", cs).replace('.', ","), f.small, th().ink, rect(cols[4], ry, self.px(110.), self.px(42.)), L);
+            let mins = games.iter().map(|g| g.duration as f32 / 60.).sum::<f32>().max(1.);
+            cc.text(&format!("{} dégâts/min", thousands((games.iter().map(|g| g.dmg).sum::<u32>() as f32 / mins) as u32)), f.small, th().ink, rect(cols[5], ry, self.px(130.), self.px(42.)), L);
+            let notes: Vec<u32> = games.iter().filter(|g| crate::insights::rift(g)).map(|g| crate::recap::game_score(g, &tier)).collect();
+            if !notes.is_empty() { cc.text(&format!("note {}", notes.iter().sum::<u32>() / notes.len() as u32), f.small, th().muted, rect(cols[6], ry, self.px(110.), self.px(42.)), L); }
             ry += self.px(44.);
         }
         y += table_h + self.px(12.);
@@ -1851,33 +2105,7 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
         // The games; a click opens one.
         cc.text("Historique · clique une partie pour voir les 10 joueurs", f.tiny, th().muted, rect(0, y, cc.w, self.px(16.)), L);
         y += self.px(22.);
-        let rh = self.px(64.);
-        for g in &p.games {
-            if y + rh >= 0 && y <= cc.h {
-                cc.rrect(0., y as f32, cc.w as f32, (rh - self.px(6.)) as f32, 10. * s, if g.win { th().blue } else { th().red }, 0.11);
-                cc.rrect(0., y as f32, 4. * s, (rh - self.px(6.)) as f32, 2. * s, if g.win { th().blue } else { th().red }, 1.);
-                cc.text(if g.win { "Victoire" } else { "Défaite" }, f.bold, if g.win { th().blue } else { th().red }, rect(self.px(16.), y + self.px(6.), self.px(130.), self.px(20.)), L);
-                cc.text(queue_name(g.queue), f.small, th().ink, rect(self.px(16.), y + self.px(24.), self.px(140.), self.px(16.)), L);
-                cc.text(&[ago(g.created_ms), format!("{} min", g.duration / 60)].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · "), f.small, th().muted, rect(self.px(16.), y + self.px(40.), self.px(150.), self.px(16.)), L);
-                if let Some(c) = d.champ_by_key(g.champ) { pic(cc, imgs, ver, &Icon::Champ(c.id.clone()), self.px(170.), y + self.px(6.), self.px(46.), 10. * s, 1.); }
-                for (i, sp) in g.spells.iter().enumerate() {
-                    if let Some(id) = d.spell_ids.get(sp) { pic(cc, imgs, ver, &Icon::Spell(id.clone()), self.px(220.), y + self.px(6.) + i as i32 * self.px(24.), self.px(22.), 4. * s, 1.); }
-                }
-                cc.text(&format!("{} / {} / {}", g.k, g.d, g.a), f.bold, th().ink, rect(self.px(260.), y + self.px(8.), self.px(120.), self.px(20.)), L);
-                cc.text(&format!("KDA {:.2}", (g.k + g.a) as f32 / g.d.max(1) as f32).replace('.', ","), f.small, th().muted, rect(self.px(260.), y + self.px(30.), self.px(120.), self.px(18.)), L);
-                let cpm = g.cs as f32 / (g.duration as f32 / 60.).max(1.);
-                cc.text(&format!("{} CS · {:.1}/min", g.cs, cpm).replace('.', ","), f.small, th().muted, rect(self.px(380.), y + self.px(8.), self.px(140.), self.px(20.)), L);
-                cc.text(&format!("Vision {} · niv. {}", g.vision, g.level), f.small, th().muted, rect(self.px(380.), y + self.px(30.), self.px(140.), self.px(18.)), L);
-                let slot = self.px(30.);
-                let mut ix = cc.w - 7 * (slot + self.px(4.)) - self.px(10.);
-                for &it in &g.items {
-                    if it == 0 { cc.rrect(ix as f32, (y + self.px(13.)) as f32, slot as f32, slot as f32, 6. * s, th().ink, SLOT_A); } else { pic(cc, imgs, ver, &Icon::Item(it), ix, y + self.px(13.), slot, 6. * s, 1.); }
-                    ix += slot + self.px(4.);
-                }
-                if g.id != 0 { self.hc(rect(0, y, cc.w, rh - self.px(6.)), Act::Game(g.id)); }
-            }
-            y += rh;
-        }
+        for g in &p.games { y += self.match_row(cc, st, &d, g, &tier, imgs, ver, y); }
         y
     }
 
@@ -2022,7 +2250,7 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
         if list.is_empty() { cc.text("Ta liste d'amis est vide.", f.body, th().muted, rect(0, top, cc.w, self.px(30.)), L); return top + self.px(30.); }
         cc.text("Clique un ami pour voir son rang, ses stats et ses parties.", f.small, th().muted, rect(0, top, cc.w, self.px(20.)), L);
         let y = top + self.px(28.);
-        match &st.profile { Some(p) => for g in &p.games { if !st.game_details.contains_key(&g.id) { self.wants.push(Want::Game(g.id)); } }, None => self.wants.push(Want::Profile) }
+        match &st.profile { Some(p) => self.want_games(st, p), None => self.wants.push(Want::Profile) }
         let (cols, gap) = (2, self.px(12.));
         let cw = (cc.w - gap) / cols;
         let rh = self.px(60.);
@@ -2262,5 +2490,14 @@ mod tests {
         assert_eq!(super::tier_fr("GOLD"), "Or");
         assert_eq!(super::tier_fr("gold"), "Or");
         assert_ne!(super::tier_color("GOLD"), super::tier_color(""));
+    }
+    #[test]
+    fn search_reads_names_as_people_type_them() {
+        use super::{fold, matches};
+        assert_eq!(matches("Kai'Sa", &fold("kaisa")), Some(0));
+        assert_eq!(matches("Miss Fortune", "mf"), Some(1));
+        assert_eq!(matches("Épée du roi déchu", &fold("ROI")), Some(2));
+        assert_eq!(matches("Lame d'infini", &fold("d'infini")), Some(3));
+        assert_eq!(matches("Garen", "x"), None);
     }
 }

@@ -1,6 +1,7 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 //! Blue: a small League of Legends companion. A tray icon, a menu, short notices in game, and a voice.
 mod builds;
+mod combos;
 mod coach;
 mod data;
 mod draft;
@@ -193,6 +194,28 @@ impl App {
         self.overlay.board(rows.as_deref(), &mut self.imgs, &v);
     }
 
+    /// The skill order and combos stay on the game's screen the whole game; they step aside while another program is in front of it.
+    fn spells_tick(&mut self) {
+        let game = unsafe {
+            let game = FindWindowW(w!("RiotWindowClass"), None).unwrap_or_default();
+            let front = GetForegroundWindow();
+            let same = MonitorFromWindow(game, MONITOR_DEFAULTTOPRIMARY) == MonitorFromWindow(front, MONITOR_DEFAULTTOPRIMARY);
+            (!game.is_invalid() && !IsIconic(game).as_bool() && (front == game || !same)).then_some(game)
+        };
+        let data = game.and_then(|game| {
+            let st = lock(&self.shared);
+            let set = &st.settings;
+            if !set.spells || !set.overlay || set.muted { return None; }
+            let (live, me) = (st.live.as_ref()?, st.live.as_ref()?.my()?);
+            let icons = st.details.get(&me.champ).map(|d| d.abilities.iter().filter(|a| a.key != "P").map(|a| a.image.clone()).collect()).unwrap_or_default();
+            let d = overlay::Spells { level: live.level, now: live.skill_to_level(&st.skill_order), levels: combos::levels(&st.skill_order), icons, combos: combos::of(&me.champ) };
+            // Neither an order (no build found) nor combos (a champion newer than Blue): nothing to show.
+            (!d.levels.is_empty() || d.combos.is_some()).then_some((d, game))
+        });
+        let v = self.version();
+        self.overlay.spells(data, &mut self.imgs, &v);
+    }
+
     fn repaint(&self) { if self.shown { unsafe { let _ = InvalidateRect(self.win, None, false); } } }
 
     fn settings_changed(&mut self) {
@@ -222,6 +245,7 @@ impl App {
             if a == Act::Sidebar { let open = self.panel.side_open; lock(&self.shared).settings.sidebar_open = open; lock(&self.shared).settings.save(); }
             let wants = std::mem::take(&mut self.panel.wants);
             self.load(wants);
+            if a == Act::Search { unsafe { let _ = SetForegroundWindow(self.win); let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(self.win); } }
             return self.repaint();
         }
         match a {
@@ -232,7 +256,7 @@ impl App {
                 let startup = {
                     let mut st = lock(&self.shared);
                     let s = &mut st.settings;
-                    let f = [&mut s.voice, &mut s.overlay, &mut s.timers, &mut s.items, &mut s.coaching, &mut s.auto_runes, &mut s.auto_items, &mut s.startup, &mut s.focus, &mut s.auto_spells, &mut s.skills, &mut s.streamer];
+                    let f = [&mut s.voice, &mut s.overlay, &mut s.timers, &mut s.items, &mut s.coaching, &mut s.auto_runes, &mut s.auto_items, &mut s.startup, &mut s.focus, &mut s.auto_spells, &mut s.skills, &mut s.streamer, &mut s.spells];
                     let v = f.into_iter().nth(i).unwrap();
                     *v = !*v;
                     s.startup
@@ -363,6 +387,9 @@ impl App {
             }).collect()).unwrap_or_default()
         };
         self.load(wants);
+        // The ability pictures of the champion being played.
+        let mine = { let st = lock(&self.shared); st.live.as_ref().and_then(|l| l.my()).map(|m| m.champ.clone()).filter(|c| !st.details.contains_key(c)) };
+        if let Some(c) = mine { self.load(vec![panel::Want::Detail(c)]); }
         let phase = if in_game || status.starts_with("Chargement") { "game" } else if status.starts_with("Sélection") { "select" } else if status.starts_with("En attente") { "off" } else { "other" };
         if phase != self.last_phase {
             // The menu comes up by itself for champion select, and gets out of the way when the game loads; Ctrl+Alt+M brings it back.
@@ -370,11 +397,13 @@ impl App {
             // In game the window starts on the live board (Ctrl+Alt+M), hidden until asked for.
             // In game the window stays open behind the game (like Blitz), on the live board.
             if phase == "game" { self.panel.local(Act::Nav(panel::Page::Game)); }
-            unsafe { if phase == "game" { SetTimer(self.ctl, TIMER_BOARD, 50, None); } else { let _ = KillTimer(self.ctl, TIMER_BOARD); self.overlay.board(None, &mut self.imgs, ""); } }
+            unsafe { if phase == "game" { SetTimer(self.ctl, TIMER_BOARD, 50, None); } else { let _ = KillTimer(self.ctl, TIMER_BOARD); self.overlay.board(None, &mut self.imgs, ""); self.overlay.spells(None, &mut self.imgs, ""); } }
             // "Open with League": the window comes up when the client starts.
             if self.last_phase == "off" && phase != "off" && !self.shown && lock(&self.shared).settings.open_with == 1 { self.show(true, false); }
             // Right after a game, its recap opens by itself (without taking the keyboard).
             if self.last_phase == "game" && phase != "game" && recap { self.panel.local(Act::Nav(panel::Page::Game)); self.show(true, false); }
+            // Asked as soon as the client is there, before its own profile page limits what it gives; and again after each game.
+            if phase == "other" { self.load(vec![panel::Want::Profile]); }
             self.last_phase = phase;
         }
         self.repaint();
@@ -473,7 +502,7 @@ unsafe extern "system" fn ctl_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
             1 => a.act(Act::Mute),
             _ => { let on = !a.shown; a.show(on, true) }
         }).is_some(),
-        WM_TIMER if wp.0 == TIMER_BOARD => with_app(|a| a.board_tick()).is_some(),
+        WM_TIMER if wp.0 == TIMER_BOARD => with_app(|a| { a.board_tick(); a.spells_tick(); }).is_some(),
         WM_TIMER if wp.0 == TIMER_OVERLAY => with_app(|a| { let v = a.version(); if !a.overlay.tick(&mut a.imgs, &v) { let _ = KillTimer(a.ctl, TIMER_OVERLAY); } }).is_some(),
         WM_TRAY => with_app(|a| match (lp.0 & 0xFFFF) as u32 {
             WM_LBUTTONUP => { let on = !a.shown; a.show(on, true) }
@@ -506,18 +535,20 @@ unsafe fn glass(win: HWND) {
     let _ = DwmSetWindowAttribute(win, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
     let whole = windows::Win32::UI::Controls::MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 };
     let _ = DwmExtendFrameIntoClientArea(win, &whole);
-    let acrylic = DWMSBT_TRANSIENTWINDOW;
-    let mut ok = DwmSetWindowAttribute(win, DWMWA_SYSTEMBACKDROP_TYPE, &acrylic as *const _ as _, 4).is_ok();
+    // Windows' own acrylic adds a dense grey of its own; this plain blur (accent 3) leaves the tint to Blue, so the desktop really shows.
+    // SetWindowCompositionAttribute is not in the headers: attribute 19.
+    #[repr(C)] struct Accent { state: u32, flags: u32, tint: u32, anim: u32 }
+    #[repr(C)] struct Data { attr: u32, data: *mut Accent, size: usize }
+    let mut accent = Accent { state: std::env::var("BLUE_ACCENT").ok().and_then(|v| v.parse().ok()).unwrap_or(3), flags: 0, tint: 0x01000000, anim: 0 };
+    let mut data = Data { attr: 19, data: &mut accent, size: std::mem::size_of::<Accent>() };
+    let mut ok = false;
+    if let Some(f) = GetModuleHandleW(w!("user32.dll")).ok().and_then(|m| windows::Win32::System::LibraryLoader::GetProcAddress(m, windows::core::s!("SetWindowCompositionAttribute"))) {
+        let f: unsafe extern "system" fn(HWND, *mut Data) -> i32 = std::mem::transmute(f);
+        ok = f(win, &mut data) != 0;
+    }
     if !ok {
-        // SetWindowCompositionAttribute is not in the headers: attribute 19, accent 4 (acrylic), an almost clear tint.
-        #[repr(C)] struct Accent { state: u32, flags: u32, tint: u32, anim: u32 }
-        #[repr(C)] struct Data { attr: u32, data: *mut Accent, size: usize }
-        let mut accent = Accent { state: 4, flags: 0, tint: 0x01000000, anim: 0 };
-        let mut data = Data { attr: 19, data: &mut accent, size: std::mem::size_of::<Accent>() };
-        if let Some(f) = GetModuleHandleW(w!("user32.dll")).ok().and_then(|m| windows::Win32::System::LibraryLoader::GetProcAddress(m, windows::core::s!("SetWindowCompositionAttribute"))) {
-            let f: unsafe extern "system" fn(HWND, *mut Data) -> i32 = std::mem::transmute(f);
-            ok = f(win, &mut data) != 0;
-        }
+        let acrylic = DWMSBT_TRANSIENTWINDOW;
+        ok = DwmSetWindowAttribute(win, DWMWA_SYSTEMBACKDROP_TYPE, &acrylic as *const _ as _, 4).is_ok();
     }
     panel::GLASS.store(ok, std::sync::atomic::Ordering::Relaxed);
 }
@@ -530,7 +561,7 @@ unsafe extern "system" fn panel_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
             let dc = BeginPaint(h, &mut ps);
             with_app(|a| {
                 let head = a.panel.header_rect();
-                if ps.rcPaint.bottom <= head.bottom && a.panel.tour.is_none() { let st = lock(&a.shared); a.panel.paint_header(dc, &st); return; }
+                if ps.rcPaint.bottom <= head.bottom && a.panel.tour.is_none() && !a.panel.searching() { let st = lock(&a.shared); a.panel.paint_header(dc, &st); return; }
                 { let st = lock(&a.shared); a.panel.paint(dc, &st, &mut a.imgs); }
                 let wants = std::mem::take(&mut a.panel.wants);
                 a.load(wants);
@@ -595,13 +626,20 @@ unsafe extern "system" fn panel_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
             let mut p = POINT::default();
             let _ = GetCursorPos(&mut p);
             let _ = ScreenToClient(h, &mut p);
-            let hand = with_app(|a| a.panel.hit(p.x, p.y).is_some()).unwrap_or(false);
-            let _ = SetCursor(LoadCursorW(None, if hand { IDC_HAND } else { IDC_ARROW }).unwrap_or_default());
+            let cursor = with_app(|a| match a.panel.hit(p.x, p.y) { Some(Act::Search) => if a.panel.is_header(p.y) { IDC_IBEAM } else { IDC_ARROW }, Some(_) => IDC_HAND, None => IDC_ARROW }).unwrap_or(IDC_ARROW);
+            let _ = SetCursor(LoadCursorW(None, cursor).unwrap_or_default());
             LRESULT(1)
         }
         WM_LBUTTONUP => {
             let (x, y) = xy();
-            if let Some(act) = with_app(|a| { a.panel.focus = None; a.panel.hit(x, y) }).flatten() { with_app(|a| a.act(act)); }
+            let act = with_app(|a| {
+                a.panel.focus = None;
+                let act = a.panel.hit(x, y);
+                // A click anywhere else puts the search away.
+                if act != Some(Act::Search) && a.panel.searching() { a.panel.typing = false; a.panel.query.clear(); a.repaint(); }
+                act
+            }).flatten();
+            if let Some(act) = act { with_app(|a| a.act(act)); }
             LRESULT(0)
         }
         WM_CLOSE => { with_app(|a| a.show(false, false)); LRESULT(0) }
@@ -634,14 +672,20 @@ fn dump(out: &std::path::Path) {
     }
     // A made-up history, as the client would give it, to show the profile page.
     let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
-    let games: Vec<library::GameRow> = [(222, true, 9, 2, 7), (51, false, 3, 6, 4), (222, true, 12, 4, 5), (81, true, 6, 3, 11), (222, false, 4, 7, 3)].iter().enumerate()
-        .map(|(i, &(c, w, k, d, a))| library::GameRow { id: i as u64 + 1, vision: 18 + 3 * i as u32, dmg: 18_000 + 2_500 * i as u32, gold: 11_000 + 600 * i as u32, champ: c, win: w, k, d, a, cs: 180 + 10 * i as u32, items: vec![3031, 3006, 3094, 3036, 0, 1055, 3340], spells: [4, 7], duration: 1650 + 60 * i as u32, created_ms: now_ms - i as u64 * 40 * 3_600_000, queue: 420, level: 15, lane: if i == 2 { "Mid" } else { "ADC" } }).collect();
-    base.profile = Some(library::Profile { name: "Blue Tester#EUW".into(), level: 312, icon: 29, ranks: vec![library::RankLine { queue: "Solo/Duo".into(), tier: "GOLD".into(), division: "II".into(), lp: 45, wins: 52, losses: 48 }, library::RankLine { queue: "Flex".into(), ..Default::default() }], games, mastery: vec![222, 147, 16] });
+    let games: Vec<library::GameRow> = [(222, true, 9, 2, 7), (51, false, 3, 6, 4), (222, true, 12, 4, 5), (81, true, 6, 3, 11), (222, false, 4, 7, 3), (51, true, 7, 3, 8), (222, true, 11, 5, 9), (103, false, 2, 6, 5), (222, true, 8, 1, 12), (81, false, 5, 5, 6), (51, true, 10, 4, 7), (222, false, 6, 8, 4)].iter().enumerate()
+        .map(|(i, &(c, w, k, d, a))| library::GameRow { remake: false, taken: 17_000 + 900 * i as u32, objectives: 6_000, wards: 9, pinks: 2, first_blood: i % 4 == 0, multi: 1 + i as u32 % 4, multis: [1, u32::from(i % 4 > 1), u32::from(i % 4 > 2), 0], runes: [8008, 8300], id: i as u64 + 1, vision: 18 + 3 * i as u32, dmg: 18_000 + 2_500 * i as u32, gold: 11_000 + 600 * i as u32, champ: c, win: w, k, d, a, cs: 180 + 10 * i as u32, items: vec![3031, 3006, 3094, 3036, 0, 1055, 3340], spells: [4, 7], duration: 1650 + 60 * i as u32, created_ms: now_ms - i as u64 * 40 * 3_600_000, queue: 420, level: 15, lane: if i == 2 { "Mid" } else { "ADC" } }).collect();
+    base.profile = Some(library::Profile { name: "Blue Tester#EUW".into(), level: 312, icon: 29, ranks: vec![library::RankLine { best: Some(("PLATINUM".into(), "IV".into())), queue: "Solo/Duo".into(), tier: "GOLD".into(), division: "II".into(), lp: 45, wins: 52, losses: 48 }, library::RankLine { queue: "Flex".into(), ..Default::default() }], games, mastery: vec![222, 147, 16] });
     base.patch = library::patch_notes(&ver);
     if let Some(a) = library::tier_list_aram() { base.tiers.insert("aram".into(), a); }
     // A made-up finished game with its timeline, for the game detail page.
     let keys = [86u32, 64, 103, 222, 412, 266, 19, 8, 51, 16];
     base.game_details.insert(1, keys.iter().enumerate().map(|(i, &k)| library::Line { pid: i as u32 + 1, name: format!("Joueur {}", i + 1), champ: k, team: if i < 5 { 100 } else { 200 }, win: i < 5, k: 3 + i as u32 % 4, d: 2 + i as u32 % 3, a: 5, cs: 150 + 10 * i as u32, gold: 11_000 + 300 * i as u32, dmg: 14_000 + 1_800 * i as u32, vision: 20, level: 15, items: vec![3031, 3006, 0, 0, 0, 0, 3340], spells: [4, 7] }).collect());
+    let line = base.game_details[&1].clone();
+    for g in base.profile.iter().flat_map(|p| p.games.iter()).cloned().collect::<Vec<_>>() {
+        let mut l = line.clone();
+        (l[3].champ, l[3].k, l[3].d, l[3].a, l[3].dmg) = (g.champ, g.k, g.d, g.a, g.dmg);
+        base.game_details.insert(g.id, l);
+    }
     base.timelines.insert(1, (0..28u32).map(|m| (m, (1..=10u32).map(|pid| (pid, 500 + m * if pid <= 5 { 420 } else { 395 } + pid * 10, m * 7)).collect())).collect());
     base.friends = Some(vec![
         library::Friend { name: "Pote Un#EUW".into(), puuid: "p1".into(), status: "En partie".into(), icon: 4 },
@@ -682,7 +726,7 @@ fn dump(out: &std::path::Path) {
         (&select, vec![panel::Act::Nav(Page::Game)], "15-dark-select"), (&idle, vec![panel::Act::Nav(Page::Tiers)], "16-dark-tiers"), (&ingame, vec![panel::Act::Nav(Page::Game)], "16b-dark-live"), (&idle, vec![panel::Act::Nav(Page::Profile)], "16c-dark-profile"),
         (&idle, vec![panel::Act::Nav(Page::Profile)], "17-search"), (&idle, vec![panel::Act::Nav(Page::Items), panel::Act::Cat(1)], "18-tooltip"),
         (&idle, vec![panel::Act::Nav(Page::Tiers), panel::Act::Sidebar], "19-sidebar-open"),
-        (&idle, vec![panel::Act::Nav(Page::Tiers), panel::Act::Role(6)], "21-tiers-aram"), (&idle, vec![panel::Act::Nav(Page::Profile), panel::Act::Game(1)], "22-game-detail"), (&idle, vec![panel::Act::Nav(Page::Profile)], "24-tour"),
+        (&idle, vec![panel::Act::Nav(Page::Tiers), panel::Act::Role(6)], "21-tiers-aram"), (&idle, vec![panel::Act::Nav(Page::Profile), panel::Act::Game(1)], "22-game-detail"), (&idle, vec![panel::Act::Nav(Page::Profile)], "24-tour"), (&idle, vec![panel::Act::Nav(Page::Game)], "26-home"), (&idle, vec![panel::Act::Nav(Page::Game)], "26b-home-scrolled"),
     ];
     let mut timings = String::new();
     for (st, acts, name) in shots {
@@ -746,6 +790,24 @@ fn dump(out: &std::path::Path) {
             if a > 0. { let un = |s: u32| (((p >> s & 255) as f32 / a).min(255.)) as u32; bg.blend(x + 20, y + 20, un(16) << 16 | un(8) << 8 | un(0), a); }
         } }
         let _ = bg.save_bmp(&out.join("9-notices.bmp"));
+    }
+    // The panel that stays on screen: real pictures and order.
+    if let Some(det) = library::champ_detail(&ver, "Jinx") {
+        let images: Vec<String> = det.abilities.iter().filter(|a| a.key != "P").map(|a| a.image.clone()).collect();
+        for i in &images { img::Icon::Spell(i.clone()).fetch(&ver); }
+        let order: Vec<String> = "QWEQQRQWQWRWWEE".chars().map(String::from).collect();
+        for (name, champ, now) in [("27-spells", "Jinx", None), ("27b-spells", "Riven", Some("R"))] {
+            let mut cv = o.render_spells(&overlay::Spells { level: 6, now, levels: combos::levels(&order), icons: images.clone(), combos: combos::of(champ) }, &mut imgs, &ver);
+            let mut bg = draw::Canvas::new(cv.w + 40, cv.h + 40);
+            bg.clear(0x5A6A4A, 255);
+            let src = cv.px().to_vec();
+            for y in 0..cv.h { for x in 0..cv.w {
+                let p = src[(y * cv.w + x) as usize];
+                let a = (p >> 24) as f32 / 255.;
+                if a > 0. { let un = |s: u32| (((p >> s & 255) as f32 / a).min(255.)) as u32; bg.blend(x + 20, y + 20, un(16) << 16 | un(8) << 8 | un(0), a); }
+            } }
+            let _ = bg.save_bmp(&out.join(format!("{name}.bmp")));
+        }
     }
     // The Tab board, with the fake game's champions and made-up ranks.
     let champs = ["Garen", "LeeSin", "Ahri", "Jinx", "Thresh", "Aatrox", "Warwick", "Vladimir", "Caitlyn", "Soraka"];

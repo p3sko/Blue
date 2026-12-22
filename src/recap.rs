@@ -82,6 +82,15 @@ pub fn averages(games: &[&GameRow]) -> (usize, f32, f32, f32, f32, f32) {
     (n, wins / n as f32, (k + a) as f32 / d.max(1) as f32, cs as f32 / mins, d as f32 / n as f32, vision as f32 / mins)
 }
 
+/// The stat furthest under the rank's benchmark over these games: (name, value, benchmark), None when all hold.
+pub fn focus(games: &[&GameRow], tier: &str, farms: bool) -> Option<(&'static str, f32, f32)> {
+    let (n, _, kda, cs, deaths, vision) = averages(games);
+    let b = bench(tier);
+    let mut l = vec![(b.deaths / deaths.max(0.5), ("Morts/partie", deaths, b.deaths)), (kda / b.kda, ("KDA", kda, b.kda)), (vision / b.vision_min, ("Vision/min", vision, b.vision_min))];
+    if farms { l.push((cs / b.cs_min, ("CS/min", cs, b.cs_min))); }
+    l.into_iter().filter(|x| n > 0 && x.0 < 0.95).min_by(|a, b| a.0.total_cmp(&b.0)).map(|x| x.1)
+}
+
 /// The last 7 days against the 7 before, for the week's progress.
 pub fn weeks(games: &[GameRow], now_ms: u64) -> (Vec<&GameRow>, Vec<&GameRow>) {
     let week = 7 * 86_400_000u64;

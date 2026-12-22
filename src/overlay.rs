@@ -22,7 +22,13 @@ const PLATE_A: f32 = 0.80;
 struct Card { text: String, kind: Kind, icons: Vec<Icon>, born: Instant }
 
 /// `side` 0 right / 1 left, `show_secs` how long a card stays; `scale` already includes the chosen size.
-pub struct Overlay { win: HWND, cards: Vec<Card>, font: HFONT, title: HFONT, scale: f32, base: f32, shown: bool, side: u8, show_secs: f32, board: HWND, board_on: bool, board_rows: Vec<BoardRow>, board_at: Instant }
+pub struct Overlay { win: HWND, cards: Vec<Card>, font: HFONT, title: HFONT, scale: f32, base: f32, shown: bool, side: u8, show_secs: f32, board: HWND, board_on: bool, board_rows: Vec<BoardRow>, board_at: Instant,
+    spells: HWND, spells_on: bool, spells_data: Spells, spells_at: Instant, spells_mon: isize }
+
+/// What the panel that stays on screen shows: the player's level, the skill to take now, the ability taken at each level (0 to 3 for Q W E R),
+/// the four abilities' pictures and three combos (letters, see combos.rs).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Spells { pub level: u32, pub now: Option<&'static str>, pub levels: Vec<usize>, pub icons: Vec<String>, pub combos: Option<[&'static str; 3]> }
 
 /// One player on the Tab board: rank and LP, how used to the champion they are, their win rate and the one on this champion
 /// (None: not read yet), each as (games, wins).
@@ -43,8 +49,9 @@ impl Overlay {
             // Layered + transparent: clicks go to the game; no-activate: the game keeps the keyboard.
             let win = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("BlueOverlay"), w!("Blue"), WS_POPUP, 0, 0, 1, 1, None, None, inst, None).unwrap_or_default();
             let board = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("BlueOverlay"), w!("Blue"), WS_POPUP, 0, 0, 1, 1, None, None, inst, None).unwrap_or_default();
+            let spells = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("BlueOverlay"), w!("Blue"), WS_POPUP, 0, 0, 1, 1, None, None, inst, None).unwrap_or_default();
             let px = |v: f32| (v * scale) as i32;
-            Overlay { win, cards: Vec::new(), font: draw::font(px(15.), 400), title: draw::font(px(12.), 500), scale, base: scale, shown: false, side: 0, show_secs: SHOW_SECS, board, board_on: false, board_rows: Vec::new(), board_at: Instant::now() }
+            Overlay { win, cards: Vec::new(), font: draw::font(px(15.), 400), title: draw::font(px(12.), 500), scale, base: scale, shown: false, side: 0, show_secs: SHOW_SECS, board, board_on: false, board_rows: Vec::new(), spells, spells_on: false, spells_data: Spells::default(), spells_at: Instant::now(), spells_mon: 0, board_at: Instant::now() }
         }
     }
 
@@ -66,6 +73,106 @@ impl Overlay {
         if self.cards.iter().any(|c| c.text == n.text) { return; }
         self.cards.push(Card { text: n.text, kind: n.kind, icons: n.icons, born: Instant::now() });
         if self.cards.len() > MAX_CARDS { self.cards.remove(0); }
+    }
+
+    /// The skill order and the combos, as one small pane.
+    pub fn render_spells(&self, d: &Spells, imgs: &mut Images, version: &str) -> Canvas {
+        let s = self.scale;
+        let px = |v: f32| (v * s) as i32;
+        const KEYS: [&str; 4] = ["Q", "W", "E", "R"];
+        const TINTS: [u32; 4] = [0x5FB4F5, 0x63D6A8, 0xE8B45A, 0xE8776B];
+        let (pad, icon, cell, line) = (px(11.), px(19.), px(11.), px(22.));
+        let w = pad * 2 + px(39.) + 18 * cell;
+        let (grid, combos) = (if d.levels.is_empty() { 0 } else { px(24.) + 4 * line + px(4.) }, if d.combos.is_some() { 3 * px(40.) } else { 0 });
+        let mut cv = Canvas::new(w, pad * 2 + grid + combos);
+        cv.clear(0, 0);
+        cv.pane(0., 0., w as f32, cv.h as f32, 14. * s, PLATE, 0.66, EDGE, 0.16, s);
+        let tiny = draw::font(px(10.), 500);
+        let small = draw::font(px(11.), 400);
+        let mid = DRAW_TEXT_FORMAT(DT_CENTER.0 | DT_SINGLELINE.0 | DT_VCENTER.0);
+        let left = DRAW_TEXT_FORMAT(DT_LEFT.0 | DT_SINGLELINE.0 | DT_VCENTER.0);
+        let at = |x: i32, y: i32, w: i32, h: i32| RECT { left: x, top: y, right: x + w, bottom: y + h };
+        let mut y = pad;
+        if grid > 0 {
+            // A point to spend is said in the ability's color; otherwise, what the next level brings.
+            let (text, col) = match (d.now, d.levels.get(d.level as usize)) {
+                (Some(k), _) => (format!("Monte {k} maintenant"), TINTS[KEYS.iter().position(|x| *x == k).unwrap_or(0)]),
+                (None, Some(&k)) => (format!("Niveau {} : {}", d.level + 1, KEYS[k]), SNOW),
+                _ => ("Ordre des compétences".to_string(), SNOW),
+            };
+            cv.text(&text, self.title, col, at(pad, y - px(2.), w - pad * 2, px(18.)), left);
+            y += px(24.);
+            for k in 0..4 {
+                if let Some(im) = d.icons.get(k).and_then(|i| imgs.get(&Icon::Spell(i.clone()), version, icon)) { cv.image(pad, y, im, icon as f32 * 0.24, 1.); }
+                cv.text(KEYS[k], self.title, TINTS[k], at(pad + icon + px(5.), y, px(14.), icon), left);
+                for (i, &taken) in d.levels.iter().enumerate() {
+                    let x = pad + px(39.) + i as i32 * cell;
+                    let (fx, fy, fw, fh) = (x as f32 + 0.5 * s, y as f32 + 1.5 * s, cell as f32 - s, icon as f32 - 3. * s);
+                    let current = i as u32 + 1 == d.level.max(1);
+                    if taken != k { cv.rrect(fx, fy, fw, fh, 2.5 * s, EDGE, if current { 0.16 } else { 0.05 }); continue; }
+                    let done = (i as u32) + 1 < d.level;
+                    cv.rrect(fx, fy, fw, fh, 2.5 * s, TINTS[k], if done { 0.30 } else if current { 1. } else { 0.72 });
+                    cv.text(&(i + 1).to_string(), tiny, if done { SOFT } else { PLATE }, at(x - px(2.), y, cell + px(4.), icon), mid);
+                }
+                y += line;
+            }
+            y += px(4.);
+        }
+        for (name, combo) in ["Échange", "All-in", "Combo complet"].into_iter().zip(d.combos.into_iter().flatten()) {
+            cv.text(name, small, SOFT, at(pad, y, w - pad * 2, px(14.)), left);
+            let n = combo.len() as i32;
+            let size = px(20.).min((w - pad * 2) / n - px(2.));
+            let step = (size + px(5.)).min((w - pad * 2) / n);
+            for (i, c) in combo.chars().enumerate() {
+                let (x, iy) = (pad + i as i32 * step, y + px(15.));
+                let key = "QWER".find(c);
+                let icon = match key { Some(k) => d.icons.get(k).map(|i| Icon::Spell(i.clone())), None if c == 'F' => Some(Icon::Spell("SummonerFlash".into())), None => None };
+                match icon.and_then(|i| imgs.get(&i, version, size)) {
+                    Some(im) => {
+                        cv.image(x, iy, im, size as f32 * 0.24, 1.);
+                        // The key sits on the picture: it is what the fingers need.
+                        if let Some(k) = key {
+                            let h = px(10.);
+                            cv.rrect(x as f32, (iy + size - h) as f32, size as f32, h as f32, 3. * s, PLATE, 0.78);
+                            cv.text(KEYS[k], tiny, SNOW, at(x, iy + size - h, size, h), mid);
+                        }
+                    }
+                    None => {
+                        cv.rrect(x as f32, iy as f32, size as f32, size as f32, size as f32 * 0.24, EDGE, 0.14);
+                        cv.text(if c == 'A' { "AA" } else { &combo[i..i + 1] }, tiny, SNOW, at(x, iy, size, size), mid);
+                    }
+                }
+            }
+            y += px(40.);
+        }
+        unsafe { let _ = DeleteObject(tiny); let _ = DeleteObject(small); }
+        cv
+    }
+
+    /// Keeps the skill panel on the game's screen, or hides it (None). `game` is the game's window.
+    pub fn spells(&mut self, d: Option<(Spells, HWND)>, imgs: &mut Images, version: &str) {
+        let Some((d, game)) = d else {
+            if self.spells_on { unsafe { let _ = ShowWindow(self.spells, SW_HIDE); } self.spells_on = false; }
+            return;
+        };
+        let mon = unsafe { MonitorFromWindow(game, MONITOR_DEFAULTTOPRIMARY) };
+        // Drawn when something changed, and again every 2 s: pictures may have arrived, and the game may have come over it.
+        if self.spells_on && self.spells_data == d && self.spells_mon == mon.0 as isize && self.spells_at.elapsed().as_secs_f32() < 2. { return; }
+        let cv = self.render_spells(&d, imgs, version);
+        (self.spells_data, self.spells_at, self.spells_mon) = (d, Instant::now(), mon.0 as isize);
+        unsafe {
+            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let _ = GetMonitorInfoW(mon, &mut mi);
+            let r = mi.rcMonitor;
+            // The edge the notices do not use; above the chat (bottom left) and the minimap.
+            let gap = (12. * self.scale) as i32;
+            let x = if self.side == 1 { r.right - cv.w - gap } else { r.left + gap };
+            let pos = POINT { x, y: r.top + (r.bottom - r.top) * 30 / 100 };
+            let blend = BLENDFUNCTION { BlendOp: 0, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: 1 };
+            let _ = UpdateLayeredWindow(self.spells, None, Some(&pos), Some(&SIZE { cx: cv.w, cy: cv.h }), cv.dc, Some(&POINT::default()), COLORREF(0), Some(&blend), ULW_ALPHA);
+            if !self.spells_on { let _ = ShowWindow(self.spells, SW_SHOWNOACTIVATE); self.spells_on = true; }
+            let _ = SetWindowPos(self.spells, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
     }
 
     /// The Tab board: allies on the first line, enemies on the second, at the top of the screen above the game's own scoreboard.

@@ -16,7 +16,7 @@ pub fn role_of(lane: &str, role: &str) -> &'static str {
 }
 
 /// A game on Summoner's Rift (ranked, normal, quickplay, Clash): ARAM and Arena numbers would skew CS, KDA and roles.
-pub fn rift(g: &GameRow) -> bool { matches!(g.queue, 400 | 420 | 430 | 440 | 480 | 490 | 700) }
+pub fn rift(g: &GameRow) -> bool { !g.remake && matches!(g.queue, 400 | 420 | 430 | 440 | 480 | 490 | 700) }
 
 /// (role, games, wins), most played first; games without a known role are left out.
 pub fn roles(games: &[GameRow]) -> Vec<(&'static str, u32, u32)> {
@@ -26,6 +26,19 @@ pub fn roles(games: &[GameRow]) -> Vec<(&'static str, u32, u32)> {
     }
     out.sort_by(|a, b| b.1.cmp(&a.1));
     out
+}
+
+/// The games a filter of the profile keeps: 0 the Rift, 1 solo queue, 2 flex, 3 ARAM, 4 all. Remakes never count.
+pub fn keep(g: &GameRow, filter: usize) -> bool {
+    !g.remake && match filter { 0 => rift(g), 1 => g.queue == 420, 2 => g.queue == 440, 3 => matches!(g.queue, 450 | 2400), _ => true }
+}
+
+/// The player's share of their team's (kills, damage) in a game, once its ten players are known. They are the one with this champion and score.
+pub fn share(g: &GameRow, lines: &[Line]) -> Option<(f32, f32)> {
+    let me = lines.iter().find(|l| l.champ == g.champ && (l.k, l.d, l.a) == (g.k, g.d, g.a))?;
+    let team = lines.iter().filter(|l| l.team == me.team);
+    let (kills, dmg) = team.fold((0, 0), |t, l| (t.0 + l.k, t.1 + l.dmg));
+    Some(((me.k + me.a) as f32 / kills.max(1) as f32, me.dmg as f32 / dmg.max(1) as f32))
 }
 
 /// The player's three mains (champion keys): the most played lately, topped up with the highest masteries.
@@ -128,5 +141,13 @@ mod tests {
         assert_eq!(vs_champ(&games, &d, 238), (2, 1));
         // Game 2: Pote was on the other team, so only game 1 counts.
         assert_eq!(duo(&games, &d, "Pote#EUW"), (1, 1));
+    }
+    #[test]
+    fn filters_drop_remakes_and_shares_count_the_team() {
+        let g = GameRow { champ: 1, k: 3, d: 1, a: 2, queue: 420, ..Default::default() };
+        assert!(keep(&g, 0) && keep(&g, 1) && !keep(&g, 3) && !keep(&GameRow { remake: true, ..g.clone() }, 4));
+        let l = |champ, team, k, d, a, dmg| Line { champ, team, k, d, a, dmg, ..Default::default() };
+        assert_eq!(share(&g, &[l(1, 100, 3, 1, 2, 300), l(2, 100, 7, 0, 0, 700), l(3, 200, 9, 9, 9, 999)]), Some((0.5, 0.3)));
+        assert_eq!(share(&g, &[]), None);
     }
 }

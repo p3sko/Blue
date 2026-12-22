@@ -89,6 +89,8 @@ pub struct State {
     /// In game: the item plan and what to buy now; samples (time, our item value, theirs, the player's CS).
     pub shop: Option<(Vec<crate::shop::Step>, crate::shop::Advice)>,
     pub series: Vec<(f32, u32, u32, u32)>,
+    /// In game: the build's skill order, for the panel that stays on screen.
+    pub skill_order: Vec<String>,
     pub friends: Option<Vec<crate::library::Friend>>,
     /// Teammates in champion select, by puuid.
     pub mates: std::collections::HashMap<String, crate::library::Ally>,
@@ -285,7 +287,7 @@ pub fn run(s: Shared, cmds: Receiver<Cmd>, voice: Sender<Say>) {
         let mut pause = Duration::from_secs(2);
         if let Some(snap) = live().as_ref().and_then(Snapshot::parse) {
             pause = Duration::from_secs(1);
-            if game.is_none() { let mut st = lock(&s); st.recent.clear(); st.series.clear(); st.shop = None; }
+            if game.is_none() { let mut st = lock(&s); st.recent.clear(); st.series.clear(); st.skill_order.clear(); st.shop = None; }
             let g = game.get_or_insert_with(|| Game { announcer: Announcer::default(), coach: Coach::default(), build: None, build_retry: 0., seen: 0, logged_me: false, fetched: Default::default(), was_dead: false, finish_said: Default::default(), can_finish_since: None, last_level: 0, next_sample: 0. , part_said: Default::default(), can_part_since: None});
             let me = snap.my().cloned();
             if g.build.is_none() && snap.time >= g.build_retry {
@@ -317,6 +319,7 @@ pub fn run(s: Shared, cmds: Receiver<Cmd>, voice: Sender<Say>) {
                 st.game_time = Some(snap.time);
                 st.timers = up.iter().filter(|o| o.ours.is_none()).take(3).map(|o| (o.label.clone(), o.at)).collect();
                 st.live = Some(snap.clone());
+                if let Some(b) = g.build.as_ref().filter(|_| st.skill_order.is_empty()) { st.skill_order = b.skill_order.clone(); }
             }
             let set = lock(&s).settings.clone();
             // Dragons, Baron and the rest exist on Summoner's Rift only.

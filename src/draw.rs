@@ -177,13 +177,16 @@ impl Canvas {
         let r = r.min(w / 2.).min(h / 2.);
         let (cx, cy, hw, hh) = (x + w / 2., y + h / 2., w / 2. - r, h / 2. - r);
         for py in y.floor() as i32..(y + h).ceil() as i32 {
-            let light = 1. - 0.5 * ((py as f32 + 0.5 - y) / h).clamp(0., 1.);
+            let t = ((py as f32 + 0.5 - y) / h).clamp(0., 1.);
+            let light = 1. - 0.65 * t;
+            // A thin pane catches more light at its top; a nearly solid one stays even.
+            let body = if fa < 0.4 { fa * (1.35 - 0.6 * t) } else { fa };
             for px in x.floor() as i32..(x + w).ceil() as i32 {
                 let (dx, dy) = ((px as f32 + 0.5 - cx).abs() - hw, (py as f32 + 0.5 - cy).abs() - hh);
                 let dist = (dx.max(0.).powi(2) + dy.max(0.).powi(2)).sqrt() + dx.max(dy).min(0.) - r;
                 let cov = (0.5 - dist).clamp(0., 1.);
                 if cov <= 0. { continue; }
-                self.blend(px, py, fill, fa * cov);
+                self.blend(px, py, fill, body * cov);
                 self.blend(px, py, edge, ea * light * (cov - (0.5 - dist - line).clamp(0., 1.)));
             }
         }

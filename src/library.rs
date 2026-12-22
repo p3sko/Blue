@@ -79,19 +79,25 @@ pub fn champ_detail(version: &str, id: &str) -> Option<ChampDetail> {
 }
 
 #[derive(Clone, Debug, Default)]
-pub struct RankLine { pub queue: String, pub tier: String, pub division: String, pub lp: i64, pub wins: u32, pub losses: u32 }
+pub struct RankLine { /** The best rank of the season ("GOLD", "II"), own profile only. */ pub best: Option<(String, String)>, pub queue: String, pub tier: String, pub division: String, pub lp: i64, pub wins: u32, pub losses: u32 }
 
 #[derive(Clone, Debug, Default)]
-pub struct GameRow { pub lane: &'static str, pub id: u64, pub vision: u32, pub dmg: u32, pub gold: u32, pub champ: u32, pub win: bool, pub k: u32, pub d: u32, pub a: u32, pub cs: u32, pub items: Vec<u32>, pub spells: [u32; 2], pub duration: u32, pub created_ms: u64, pub queue: u32, pub level: u32 }
+pub struct GameRow { pub lane: &'static str, pub id: u64, pub vision: u32, pub dmg: u32, pub gold: u32, pub champ: u32, pub win: bool, pub k: u32, pub d: u32, pub a: u32, pub cs: u32, pub items: Vec<u32>, pub spells: [u32; 2], pub duration: u32, pub created_ms: u64, pub queue: u32, pub level: u32,
+    /// Surrendered before it started: it says nothing about anyone.
+    pub remake: bool, pub taken: u32, pub objectives: u32, pub wards: u32, pub pinks: u32, pub first_blood: bool,
+    /// Largest multikill (2 a double... 5 a penta), then how many of each from doubles to pentas.
+    pub multi: u32, pub multis: [u32; 4],
+    /// Keystone and second tree.
+    pub runes: [u32; 2] }
 
 #[derive(Clone, Debug, Default)]
 pub struct Profile { pub name: String, pub level: u32, pub icon: u32, pub ranks: Vec<RankLine>, pub games: Vec<GameRow>, /** The three highest masteries (champion keys). */ pub mastery: Vec<u32> }
 
 pub fn queue_name(q: u32) -> &'static str {
-    match q { 420 => "Classée Solo/Duo", 440 => "Classée Flex", 400 => "Normale (draft)", 430 => "Normale", 450 => "ARAM", 490 => "Partie rapide", 1700 | 1710 => "Arena", 900 | 1010 | 1900 => "URF", 0 => "Personnalisée", _ => "Partie" }
+    match q { 420 => "Classée Solo/Duo", 440 => "Classée Flex", 400 => "Normale (draft)", 430 => "Normale", 450 => "ARAM", 2400 => "ARAM du chaos", 480 | 490 => "Partie rapide", 700 => "Clash", 870 | 880 | 890 => "Contre l'IA", 1700 | 1710 | 1750 => "Arena", 900 | 1010 | 1900 => "URF", 0 => "Personnalisée", _ => "Partie" }
 }
 
-/// The player's own profile, ranks and last 20 games, from the League client (open client needed).
+/// The player's own profile, ranks and games, from the League client (open client needed).
 pub fn profile(c: &Lcu) -> Option<Profile> {
     let me = c.get("/lol-summoner/v1/current-summoner")?;
     let name = match (me["gameName"].as_str(), me["tagLine"].as_str()) { (Some(n), Some(t)) => format!("{n}#{t}"), _ => me["displayName"].as_str().unwrap_or("?").to_string() };
@@ -100,12 +106,14 @@ pub fn profile(c: &Lcu) -> Option<Profile> {
     for (q, label) in [("RANKED_SOLO_5x5", "Solo/Duo"), ("RANKED_FLEX_SR", "Flex")] {
         let r = &ranked["queueMap"][q];
         let tier = r["tier"].as_str().unwrap_or("");
-        p.ranks.push(RankLine { queue: label.into(), tier: if tier == "NONE" { String::new() } else { tier.into() }, division: r["division"].as_str().unwrap_or("").replace("NA", ""), lp: r["leaguePoints"].as_i64().unwrap_or(0), wins: r["wins"].as_u64().unwrap_or(0) as u32, losses: r["losses"].as_u64().unwrap_or(0) as u32 });
+        let best = r["highestTier"].as_str().filter(|t| !t.is_empty() && *t != "NONE").map(|t| (t.to_string(), r["highestDivision"].as_str().unwrap_or("").replace("NA", "")));
+        p.ranks.push(RankLine { best, queue: label.into(), tier: if tier == "NONE" { String::new() } else { tier.into() }, division: r["division"].as_str().unwrap_or("").replace("NA", ""), lp: r["leaguePoints"].as_i64().unwrap_or(0), wins: r["wins"].as_u64().unwrap_or(0) as u32, losses: r["losses"].as_u64().unwrap_or(0) as u32 });
     }
     // No history means a failed read, tried again later: an empty profile would stay on screen for good.
+    let puuid = me["puuid"].as_str().unwrap_or("");
     let h = c.get("/lol-match-history/v1/products/lol/current-summoner/matches?begIndex=0&endIndex=49")?;
-    p.games = parse_games(&h);
-    p.mastery = top_mastery(c, me["puuid"].as_str().unwrap_or(""));
+    p.games = parse_games(&archive(puuid, h));
+    p.mastery = top_mastery(c, puuid);
     Some(p)
 }
 
@@ -133,18 +141,45 @@ pub fn parse_detail(g: &Value) -> Option<Vec<Line>> {
     (!lines.is_empty()).then_some(lines)
 }
 
+/// The client only ever gives the range it was first asked for (20 games when its own profile page came first), so Blue keeps
+/// every game it has seen: the history grows with use.
+fn archive(puuid: &str, fresh: Value) -> Value {
+    if puuid.is_empty() { return fresh; }
+    let file = crate::net::dir().join(format!("history-{}.json", &puuid[..puuid.len().min(12)]));
+    let kept: Value = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let all = merge_games(&kept, fresh, 300);
+    // Written aside first: a crash halfway must not cost the archive.
+    let tmp = file.with_extension("part");
+    if all != kept && std::fs::write(&tmp, all.to_string()).is_ok() { let _ = std::fs::rename(&tmp, &file); }
+    all
+}
+
+/// Both lists without doubles, newest first, at most `max`; other players' names are not kept.
+fn merge_games(kept: &Value, mut fresh: Value, max: usize) -> Value {
+    let mut all: Vec<Value> = fresh["games"]["games"].as_array_mut().map(std::mem::take).unwrap_or_default();
+    for g in kept["games"]["games"].as_array().into_iter().flatten() { if !all.iter().any(|x| x["gameId"] == g["gameId"]) { all.push(g.clone()); } }
+    all.sort_by_key(|g| std::cmp::Reverse(g["gameCreation"].as_u64()));
+    all.truncate(max);
+    for g in &mut all { if let Some(o) = g.as_object_mut() { o.remove("participantIdentities"); } }
+    serde_json::json!({"games": {"games": all}})
+}
+
 pub fn parse_games(h: &Value) -> Vec<GameRow> {
     let mut games = h["games"]["games"].as_array().into_iter().flatten().filter_map(|g| {
         let part = g["participants"].as_array()?.first()?;
         let s = &part["stats"];
         let u = |k: &str| s[k].as_u64().unwrap_or(0) as u32;
+        let secs = g["gameDuration"].as_u64().unwrap_or(0) as u32;
         Some(GameRow {
+            remake: s["gameEndedInEarlySurrender"].as_bool().unwrap_or(false) || (1..300).contains(&secs),
+            taken: u("totalDamageTaken"), objectives: u("damageDealtToObjectives"), wards: u("wardsPlaced"), pinks: u("visionWardsBoughtInGame"), first_blood: s["firstBloodKill"].as_bool().unwrap_or(false),
+            multi: u("largestMultiKill"), multis: [u("doubleKills"), u("tripleKills"), u("quadraKills"), u("pentaKills")], runes: [u("perk0"), u("perkSubStyle")],
             lane: crate::insights::role_of(part["timeline"]["lane"].as_str().unwrap_or(""), part["timeline"]["role"].as_str().unwrap_or("")),
             id: g["gameId"].as_u64().unwrap_or(0), vision: u("visionScore"), dmg: u("totalDamageDealtToChampions"), gold: u("goldEarned"),
             champ: part["championId"].as_u64()? as u32, win: s["win"].as_bool().unwrap_or(false),
             k: u("kills"), d: u("deaths"), a: u("assists"), cs: u("totalMinionsKilled") + u("neutralMinionsKilled"), level: u("champLevel"),
             items: (0..7).map(|i| u(&format!("item{i}"))).collect(), spells: [part["spell1Id"].as_u64().unwrap_or(0) as u32, part["spell2Id"].as_u64().unwrap_or(0) as u32],
-            duration: g["gameDuration"].as_u64().unwrap_or(0) as u32, created_ms: g["gameCreation"].as_u64().unwrap_or(0), queue: g["queueId"].as_u64().unwrap_or(0) as u32,
+            duration: secs, created_ms: g["gameCreation"].as_u64().unwrap_or(0), queue: g["queueId"].as_u64().unwrap_or(0) as u32,
         })
     }).collect::<Vec<_>>();
     // Newest first, whatever order the client sends.
@@ -251,7 +286,7 @@ pub fn scout(c: &Lcu, riot_id: &str, champ: u32) -> Option<Scout> {
     let r = c.get(&format!("/lol-ranked/v1/ranked-stats/{puuid}")).unwrap_or_default();
     let solo = &r["queueMap"]["RANKED_SOLO_5x5"];
     let tier = solo["tier"].as_str().unwrap_or("");
-    let rank = (!tier.is_empty() && tier != "NONE").then(|| RankLine { queue: "Solo/Duo".into(), tier: tier.into(), division: solo["division"].as_str().unwrap_or("").replace("NA", ""), lp: solo["leaguePoints"].as_i64().unwrap_or(0), wins: solo["wins"].as_u64().unwrap_or(0) as u32, losses: solo["losses"].as_u64().unwrap_or(0) as u32 });
+    let rank = (!tier.is_empty() && tier != "NONE").then(|| RankLine { best: None, queue: "Solo/Duo".into(), tier: tier.into(), division: solo["division"].as_str().unwrap_or("").replace("NA", ""), lp: solo["leaguePoints"].as_i64().unwrap_or(0), wins: solo["wins"].as_u64().unwrap_or(0) as u32, losses: solo["losses"].as_u64().unwrap_or(0) as u32 });
     let m = c.get(&format!("/lol-champion-mastery/v1/{puuid}/champion-mastery")).unwrap_or_default();
     let points = m.as_array().into_iter().flatten().find(|x| x["championId"].as_u64() == Some(champ as u64)).and_then(|x| x["championPoints"].as_u64()).unwrap_or(0);
     Some(Scout { puuid: puuid.into(), rank, points })
@@ -295,7 +330,7 @@ pub fn ally(c: &Lcu, m: &crate::lcu::Mate) -> Option<Ally> {
     let solo = &r["queueMap"]["RANKED_SOLO_5x5"];
     let tier = solo["tier"].as_str().unwrap_or("");
     if !tier.is_empty() && tier != "NONE" {
-        a.rank = Some(RankLine { queue: "Solo/Duo".into(), tier: tier.into(), division: solo["division"].as_str().unwrap_or("").replace("NA", ""), lp: solo["leaguePoints"].as_i64().unwrap_or(0), wins: solo["wins"].as_u64().unwrap_or(0) as u32, losses: solo["losses"].as_u64().unwrap_or(0) as u32 });
+        a.rank = Some(RankLine { best: None, queue: "Solo/Duo".into(), tier: tier.into(), division: solo["division"].as_str().unwrap_or("").replace("NA", ""), lp: solo["leaguePoints"].as_i64().unwrap_or(0), wins: solo["wins"].as_u64().unwrap_or(0) as u32, losses: solo["losses"].as_u64().unwrap_or(0) as u32 });
     }
     a.mains = top_mastery(c, &m.puuid);
     Some(a)
@@ -335,7 +370,7 @@ pub fn friend_profile(c: &Lcu, f: &Friend) -> Option<Profile> {
     for (q, label) in [("RANKED_SOLO_5x5", "Solo/Duo"), ("RANKED_FLEX_SR", "Flex")] {
         let r = &ranked["queueMap"][q];
         let tier = r["tier"].as_str().unwrap_or("");
-        p.ranks.push(RankLine { queue: label.into(), tier: if tier == "NONE" { String::new() } else { tier.into() }, division: r["division"].as_str().unwrap_or("").replace("NA", ""), lp: r["leaguePoints"].as_i64().unwrap_or(0), wins: r["wins"].as_u64().unwrap_or(0) as u32, losses: r["losses"].as_u64().unwrap_or(0) as u32 });
+        p.ranks.push(RankLine { best: None, queue: label.into(), tier: if tier == "NONE" { String::new() } else { tier.into() }, division: r["division"].as_str().unwrap_or("").replace("NA", ""), lp: r["leaguePoints"].as_i64().unwrap_or(0), wins: r["wins"].as_u64().unwrap_or(0) as u32, losses: r["losses"].as_u64().unwrap_or(0) as u32 });
     }
     p.games = parse_games(&c.get(&format!("/lol-match-history/v1/products/lol/{}/matches?begIndex=0&endIndex=19", f.puuid)).unwrap_or_default());
     Some(p)
@@ -374,6 +409,15 @@ mod tests {
         let g = parse_games(&h);
         assert_eq!(g.len(), 1);
         assert!(g[0].win && g[0].cs == 210 && g[0].items[0] == 3031 && queue_name(g[0].queue) == "Classée Solo/Duo");
+    }
+    #[test]
+    fn archive_keeps_what_the_client_no_longer_gives() {
+        let g = |ids: &[u64]| serde_json::json!({"games": {"games": ids.iter().map(|i| serde_json::json!({"gameId": i, "gameCreation": i, "participantIdentities": [1]})).collect::<Vec<_>>()}});
+        let ids = |v: Value| v["games"]["games"].as_array().unwrap().iter().map(|x| x["gameId"].as_u64().unwrap()).collect::<Vec<_>>();
+        let m = merge_games(&g(&[3, 2, 1]), g(&[5, 4, 3]), 4);
+        assert!(m["games"]["games"][0].get("participantIdentities").is_none());
+        assert_eq!(ids(m), [5, 4, 3, 2]);
+        assert_eq!(ids(merge_games(&Value::Null, g(&[1]), 4)), [1]);
     }
     #[test]
     fn form_counts_the_rift_only_and_habit_reads_points_or_games() {
