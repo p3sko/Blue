@@ -10,7 +10,14 @@ const b = await chromium.launch({ executablePath: path.join(shell, dir, 'chrome-
   '--default-tile-width=4096', '--default-tile-height=4096', '--max-untiled-layer-width=4096', '--max-untiled-layer-height=4096'] })
 const p = await b.newPage({ viewport: { width: 1920, height: 1080 } })
 p.on('pageerror', e => { console.error(String(e)); process.exitCode = 1 })
-await p.goto(pathToFileURL(path.join(here, 'trailer.html')).href); await p.evaluate(() => window.ready)
+const page = f => p.goto(pathToFileURL(path.join(here, f)).href)
+if (process.argv[2] == 'readme') {
+  // The README's pictures, one per section of readme.html, into the folder given.
+  await page('readme.html'); await p.evaluate(() => document.fonts.ready)
+  for (const s of await p.$$('section')) await s.screenshot({ path: path.join(process.argv[3], await s.getAttribute('id') + '.png'), omitBackground: true })
+  await b.close(); process.exit()
+}
+await page('trailer.html'); await p.evaluate(() => window.ready)
 const cdp = await p.context().newCDPSession(p)
 const shot = async (t, format) => { 
   // Two frames later every tile of every layer is drawn; before that, big 3D layers can miss a piece.
