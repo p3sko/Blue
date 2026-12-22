@@ -50,7 +50,43 @@ pub fn done(d: &Data, owned: &[u32], step: u32) -> bool {
 
 const ANTI_HEAL: &[u32] = &[3033, 3123, 3165, 3916, 6609, 3075, 3076];
 
-/// The item plan for this game: the build's core, adapted boots, then answers to the enemy team, then the usual late items.
+/// The item to buy for `id`: some only appear by transforming (Seraph's, Muramana), and are bought as the one they come from.
+fn sold(d: &Data, id: u32) -> u32 { d.items.get(&id).filter(|x| !x.shop && x.from.len() == 1).map(|x| x.from[0]).unwrap_or(id) }
+/// Items the shop refuses together: two built from the same one of these parts (Last Whisper, Sheen, Tiamat, Tear, Blighting Jewel), or two Lifelines.
+fn clash(d: &Data, a: u32, b: u32) -> bool {
+    const PARTS: [u32; 5] = [3035, 3057, 3077, 3070, 4630];
+    const LIFELINE: [u32; 3] = [3053, 3156, 6673];
+    !made_of(d, a, b) && !made_of(d, b, a) && (PARTS.iter().any(|&p| made_of(d, a, p) && made_of(d, b, p)) || (LIFELINE.contains(&a) && LIFELINE.contains(&b)))
+}
+fn finished(d: &Data, id: u32) -> bool { d.items.get(&id).is_some_and(|x| x.into.is_empty() && x.gold >= 2000) && !boots(d, id) }
+/// Gold already put into `id` through the owned pieces it is built from.
+fn progress(d: &Data, id: u32, owned: &[u32]) -> u32 { d.items.get(&id).map(|x| x.gold.saturating_sub(remaining_cost(d, id, &mut owned.to_vec()))).unwrap_or(0) }
+
+/// How much more gold must point elsewhere before the plan changes its mind: about one real component.
+const DRIFT: u32 = 400;
+
+/// The purchase path that fits what the player owns, and whether it left the main one. Among the paths of those who made the
+/// same choices, in the same order when there are any, the one that wins most, small samples pulled toward 50 % so a lucky handful of games does not decide.
+fn route(d: &Data, b: &Build, owned: &[u32]) -> (Vec<u32>, bool) {
+    let score = |core: &[u32]| {
+        let mut pool = owned.to_vec();
+        core.iter().map(|&i| { let i = sold(d, i); let g = d.items.get(&i).map(|x| x.gold).unwrap_or(0); if done(d, owned, i) { g } else { g.saturating_sub(remaining_cost(d, i, &mut pool)) } }).sum::<u32>()
+    };
+    let main = score(&b.core);
+    let lead = |r: &(Vec<u32>, u32, f32)| r.0.iter().take_while(|&&i| done(d, owned, sold(d, i))).count();
+    let wr = |r: &(Vec<u32>, u32, f32)| (r.1 as f32 * r.2 + 100.) / (r.1 as f32 + 200.);
+    b.routes.iter().filter(|r| r.1 >= 10).map(|r| (score(&r.0), r)).filter(|(s, _)| *s >= main + DRIFT)
+        .max_by(|(s, a), (t, b)| s.cmp(t).then(lead(a).cmp(&lead(b))).then(wr(a).total_cmp(&wr(b)))).map(|(_, r)| (r.0.clone(), true)).unwrap_or((b.core.clone(), false))
+}
+
+/// Every item slot holds a finished item. Boots have their own slot at the bottom lane only.
+pub fn full(d: &Data, me: &crate::game::Player) -> bool {
+    let worn = me.items.iter().any(|&i| boots(d, i)) && me.position != "BOTTOM";
+    me.items.iter().filter(|&&i| finished(d, i)).count() + worn as usize >= 6
+}
+
+/// The item plan for this game, what is left to buy: the core that fits the player's own purchases, adapted boots, answers to the
+/// enemy team, then the usual late items. Whatever the player already started comes first. Empty once every slot is full.
 pub fn plan(d: &Data, s: &Snapshot, b: &Build) -> Vec<Step> {
     let Some(me) = s.my() else { return Vec::new() };
     let my_class = class(d, &me.champ);
@@ -59,26 +95,29 @@ pub fn plan(d: &Data, s: &Snapshot, b: &Build) -> Vec<Step> {
     let magic = if enemies.is_empty() { 0.5 } else { enemies.iter().map(|e| d.magic_share(&e.champ)).sum::<f32>() / enemies.len() as f32 };
     let healers: Vec<&str> = enemies.iter().filter(|e| crate::coach::HEALERS.contains(&e.champ.as_str())).map(|e| e.champ.as_str()).collect();
     let mut steps: Vec<Step> = Vec::new();
+    let own = &me.items;
+    if full(d, me) { return steps; }
     let push = |steps: &mut Vec<Step>, item: u32, why: Option<String>| {
-        // An item that only appears by transforming (Seraph's, Muramana): what the player buys is the one it comes from.
-        let item = d.items.get(&item).filter(|x| !x.shop && x.from.len() == 1).map(|x| x.from[0]).unwrap_or(item);
-        if buyable(d, item) && !steps.iter().any(|x| x.item == item) { steps.push(Step { item, why }); }
+        let item = sold(d, item);
+        if buyable(d, item) && !done(d, own, item) && !steps.iter().any(|x| x.item == item || clash(d, x.item, item)) && !own.iter().any(|&o| clash(d, o, item)) { steps.push(Step { item, why }); }
     };
+    let (core, left_main) = route(d, b, own);
     // Boots: Mercury against magic-heavy teams, Steelcaps against physical ones (marksmen keep their attack-speed boots).
-    let boots = match (my_class, magic) {
+    let shoes = match (my_class, magic) {
         ("adc", _) => b.boots.map(|x| (x, None)),
         (_, m) if m >= 0.6 => Some((3111, Some(format!("dégâts adverses {:.0} % magiques", m * 100.)))),
         (_, m) if m <= 0.35 => Some((3047, Some(format!("dégâts adverses {:.0} % physiques", (1. - m) * 100.)))),
         _ => b.boots.map(|x| (x, None)),
     };
-    for (i, &c) in b.core.iter().enumerate() {
+    for (i, &c) in core.iter().enumerate() {
         push(&mut steps, c, None);
         // Boots after the first core item, the usual timing.
-        if i == 0 { if let Some((bt, why)) = boots.clone() { push(&mut steps, bt, why); } }
+        if i == 0 { if let Some((bt, why)) = shoes.clone() { push(&mut steps, bt, why); } }
     }
-    if b.core.is_empty() { if let Some((bt, why)) = boots { push(&mut steps, bt, why); } }
+    if core.is_empty() { if let Some((bt, why)) = shoes { push(&mut steps, bt, why); } }
+    if left_main { if let Some(st) = steps.iter_mut().find(|x| core.iter().any(|&c| sold(d, c) == x.item)) { st.why.get_or_insert("la suite qui gagne le plus avec tes achats".into()); } }
     // Answers to the enemy team, right after the core.
-    if healers.len() >= 2 && !steps.iter().any(|x| ANTI_HEAL.contains(&x.item)) {
+    if healers.len() >= 2 && !steps.iter().map(|x| &x.item).chain(own).any(|&x| ANTI_HEAL.iter().any(|&a| made_of(d, x, a))) {
         let item = match my_class { "adc" => 3033, "mage" => 3165, "tank" => 3075, _ => 6609 };
         let who: Vec<&str> = healers.iter().take(3).map(|c| d.champs.get(*c).map(|x| x.name.as_str()).unwrap_or(c)).collect();
         push(&mut steps, item, Some(format!("anti-soin contre {}", names(who))));
@@ -93,6 +132,21 @@ pub fn plan(d: &Data, s: &Snapshot, b: &Build) -> Vec<Step> {
     // Finished items only: a component listed there is a build stopped halfway, and a part of a planned item is bought with it.
     for &i in &b.late {
         if d.items.get(&i).is_some_and(|x| x.into.is_empty()) && !steps.iter().any(|x| made_of(d, x.item, i)) { push(&mut steps, i, None); }
+    }
+    // What the player started comes before what was planned: the item with clearly more gold in it already, even one no usual build has.
+    // A piece the path itself asks for early (the Tear) or a cheap anti-heal says nothing about finishing the item it ends up in.
+    let loose: Vec<u32> = own.iter().copied().filter(|i| !core.contains(i) && !ANTI_HEAL.contains(i)).collect();
+    let started = |id: u32| (progress(d, id, &loose), id);
+    let first = steps.first().map(|x| started(x.item).0).unwrap_or(0);
+    // At least a third paid; at equal gold, the plan's order decides.
+    let known = steps.iter().rev().map(|x| started(x.item)).filter(|x| d.items.get(&x.1).is_some_and(|i| x.0 * 3 >= i.gold)).max_by_key(|x| x.0).filter(|x| x.0 >= first + DRIFT);
+    let floor = known.map(|x| x.0).unwrap_or(first) + DRIFT;
+    let other = d.items.iter().filter(|(&i, x)| finished(d, i) && buyable(d, i) && !done(d, own, i) && !own.iter().any(|&o| clash(d, o, i)) && progress(d, i, &loose) * 2 >= x.gold)
+        .map(|(&i, _)| started(i)).max().filter(|x| x.0 >= floor && !steps.iter().any(|s| s.item == x.1));
+    if let Some((_, id)) = other.or(known) {
+        let why = steps.iter().position(|x| x.item == id).and_then(|i| steps.remove(i).why).unwrap_or_else(|| "tu l'as déjà commencé".into());
+        steps.retain(|x| !clash(d, x.item, id));
+        steps.insert(0, Step { item: id, why: Some(why) });
     }
     steps.truncate(8);
     steps
@@ -220,5 +274,45 @@ mod tests {
         let boots_only = vec![Step { item: 3006, why: None }];
         assert!(advise(&d, &boots_only, &[3172], 0).is_none());
         assert!(advise(&d, &boots_only, &[1001], 0).is_some());
+    }
+    fn mine(s: &mut Snapshot) -> &mut crate::game::Player { let c = s.my().unwrap().champ.clone(); let t = s.my().unwrap().team.clone(); s.players.iter_mut().find(|p| p.champ == c && p.team == t).unwrap() }
+    /// The plan for a player who owns `items`, then the reason of its first step.
+    fn with(d: &Data, b: &Build, items: &[u32]) -> (Vec<u32>, Option<String>) {
+        let mut s = Snapshot::parse(&fixture()).unwrap();
+        mine(&mut s).items = items.to_vec();
+        let p = plan(d, &s, b);
+        (p.iter().map(|x| x.item).collect(), p.first().and_then(|x| x.why.clone()))
+    }
+    #[test]
+    fn plan_follows_the_player_off_the_main_path() {
+        let mut d = data();
+        let mut add = |id: u32, gold: u32, from: &[u32]| { d.items.insert(id, Item { name: id.to_string(), gold, from: from.to_vec(), tags: vec!["Damage".into()], shop: true, ..Default::default() }); };
+        for id in [9001, 9002, 9003, 9004, 9005, 9006] { add(id, 3000, &[]); }
+        add(3035, 1450, &[]);
+        add(9007, 3300, &[3035]);
+        add(9008, 3300, &[3035]);
+        add(3070, 400, &[]);
+        add(9009, 2900, &[3070]);
+        // 9001 then 9002 is the usual path; those who open with 9003 win most with 9004, 9005 being a lucky handful of games.
+        let b = Build { core: vec![9001, 9002], late: vec![], routes: vec![(vec![9001, 9002], 3000, 0.52), (vec![9003, 9005], 12, 0.9), (vec![9003, 9002], 400, 0.5), (vec![9003, 9004], 300, 0.57)], ..build() };
+        assert_eq!(with(&d, &b, &[]).0[0], 9001);
+        let (p, why) = with(&d, &b, &[9003]);
+        assert_eq!(p[..2], [3006, 9004]);
+        assert!(why.is_none() && !p.contains(&9003) && !p.contains(&9001));
+        assert!(with(&d, &b, &[9003, 3006]).1.unwrap().contains("gagne le plus"));
+        // An item no path has: the usual path goes on.
+        assert_eq!(with(&d, &b, &[9006]).0[0], 9001);
+        // Pieces of an item nobody plans: it is finished first.
+        let (p, why) = with(&d, &b, &[1038, 1037]);
+        assert_eq!((p[0], why.as_deref()), (3031, Some("tu l'as déjà commencé")));
+        // A cheap anti-heal piece is not a wish to finish its item first.
+        assert_eq!(with(&d, &Build { late: vec![3033], ..b.clone() }, &[3123]).0[0], 9001);
+        // Two Last Whisper items cannot be owned together, and the Tear bought on purpose does not pull its item forward.
+        let clashing = Build { core: vec![9001], late: vec![9008], ..build() };
+        assert!(!with(&d, &clashing, &[9007]).0.contains(&9008));
+        let tear = Build { core: vec![3070, 9001, 9009], ..build() };
+        assert_eq!(with(&d, &tear, &[3070, 3006]).0[0], 9001);
+        // Six finished items: nothing left to buy.
+        assert!(with(&d, &b, &[9001, 9002, 9003, 9004, 9005, 9006]).0.is_empty());
     }
 }

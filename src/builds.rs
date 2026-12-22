@@ -28,6 +28,8 @@ pub struct Build {
     /// Alternatives, most played first: rune pages and core builds, each with (games, win rate).
     pub rune_pages: Vec<(Runes, u32, f32)>,
     pub cores: Vec<(Vec<u32>, u32, f32)>,
+    /// Every purchase path OP.GG knows (about 15), in buying order: items, games, win rate. What the shop plan follows when the player leaves the main one.
+    pub routes: Vec<(Vec<u32>, u32, f32)>,
     /// The role this champion is mostly played in, in OP.GG's spelling ("MID"), to guess an enemy's lane in champion select.
     pub main_position: String,
 }
@@ -84,6 +86,10 @@ pub fn parse(v: &Value, champ: &str) -> Option<Build> {
         let games = c["play"].as_u64()? as u32;
         Some(Matchup { key: c["champion_id"].as_u64()? as u32, games, win_rate: c["win"].as_u64()? as f32 / games.max(1) as f32 })
     }).collect()).unwrap_or_default();
+    let routes: Vec<(Vec<u32>, u32, f32)> = d["core_items"].as_array().map(|a| a.iter().filter_map(|c| {
+            let games = c["play"].as_u64()? as u32;
+            Some((ids(c), games, c["win"].as_u64().unwrap_or(0) as f32 / games.max(1) as f32))
+        }).collect()).unwrap_or_default();
     Some(Build {
         champ: champ.into(),
         win_rate: stats["win_rate"].as_f64().unwrap_or(0.) as f32,
@@ -102,10 +108,8 @@ pub fn parse(v: &Value, champ: &str) -> Option<Build> {
         }).collect()).unwrap_or_default(),
         late: d["last_items"].as_array().map(|a| a.iter().flat_map(ids).fold(Vec::new(), |mut v: Vec<u32>, i| { if !v.contains(&i) { v.push(i) } v })).unwrap_or_default(),
         skill_order: strs(&first("skills")["order"]),
-        cores: d["core_items"].as_array().map(|a| a.iter().take(3).filter_map(|c| {
-            let games = c["play"].as_u64()? as u32;
-            Some((ids(c), games, c["win"].as_u64().unwrap_or(0) as f32 / games.max(1) as f32))
-        }).collect()).unwrap_or_default(),
+        cores: routes.iter().take(3).cloned().collect(),
+        routes,
     })
 }
 
@@ -199,6 +203,7 @@ pub fn parse_lolalytics(v: &Value, champ: &str) -> Option<Build> {
         skill_order: pick["skillorder"]["id"].as_u64().map(|n| n.to_string().chars().filter_map(|c| match c { '1' => Some("Q"), '2' => Some("W"), '3' => Some("E"), '4' => Some("R"), _ => None }.map(str::to_string)).collect()).unwrap_or_default(),
         late: ["item4", "item5"].iter().flat_map(|k| pick["items"][*k].as_array().cloned().unwrap_or_default()).filter_map(|x| x["id"].as_u64().map(|i| i as u32)).collect(),
         cores: vec![(core.clone(), pick["items"]["core"]["n"].as_u64().unwrap_or(0) as u32, pick["items"]["core"]["wr"].as_f64().unwrap_or(0.) as f32 / 100.)],
+        routes: Vec::new(),
         rune_pages: runes.clone().map(|r| vec![(r, 0, 0.)]).unwrap_or_default(),
         runes, core,
         main_position: v["header"]["defaultLane"].as_str().map(|l| match l { "middle" => "MID", "bottom" => "ADC", "support" => "SUPPORT", "jungle" => "JUNGLE", _ => "TOP" }).unwrap_or("").into(),

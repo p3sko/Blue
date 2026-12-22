@@ -893,7 +893,7 @@ note", f.small, th().muted, RECT { left: cc.w - self.px(64.), top: top + self.px
                     ix += self.px(32.);
                 }
             }
-            _ => { cc.text("Le plan d'achat arrive dès que le build de ton champion est chargé.", f.small, th().muted, RECT { left: self.px(14.), top: y + self.px(36.), right: half - self.px(14.), bottom: y + self.px(80.) }, DT_LEFT | DT_WORDBREAK); }
+            _ => { cc.text(if st.data.as_ref().zip(live.my()).is_some_and(|(d, m)| crate::shop::full(d, m)) { "Ton build est complet." } else { "Le plan d'achat arrive dès que le build de ton champion est chargé." }, f.small, th().muted, RECT { left: self.px(14.), top: y + self.px(36.), right: half - self.px(14.), bottom: y + self.px(80.) }, DT_LEFT | DT_WORDBREAK); }
         }
         let nx = half + self.px(12.);
         self.card_bg(cc, rect(nx, y, half, card_h));
