@@ -1,6 +1,13 @@
 //! One read of the Live Client Data API (https://127.0.0.1:2999/liveclientdata/allgamedata), reduced to what Blue uses.
 use serde_json::Value;
 
+/// The internal id in rawChampionName: "game_character_displayname_Jinx" for most champions, "Character_Seraphine_Name" for some.
+fn champ_id(raw: &str) -> Option<String> {
+    let id = raw.strip_prefix("game_character_displayname_").or_else(|| raw.strip_prefix("Character_")?.strip_suffix("_Name"))?;
+    // The one champion the game and Data Dragon spell differently.
+    Some(if id == "FiddleSticks" { "Fiddlesticks".into() } else { id.to_string() })
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Player {
     /// Internal champion id ("MissFortune"), taken from rawChampionName so the client language does not matter.
@@ -54,8 +61,7 @@ impl Snapshot {
         let ap = &v["activePlayer"];
         let my_names: Vec<String> = ["riotId", "summonerName", "riotIdGameName"].iter().map(|k| s(ap, k)).filter(|n| !n.is_empty()).collect();
         let players: Vec<Player> = v["allPlayers"].as_array()?.iter().map(|p| {
-            let raw = s(p, "rawChampionName");
-            let champ = raw.strip_prefix("game_character_displayname_").map(str::to_string).unwrap_or_else(|| s(p, "championName"));
+            let champ = champ_id(&s(p, "rawChampionName")).unwrap_or_else(|| s(p, "championName"));
             let sc = &p["scores"];
             let u = |k: &str| sc[k].as_u64().unwrap_or(0) as u32;
             Player {
@@ -108,6 +114,13 @@ pub fn fixture() -> Value { serde_json::from_str(include_str!("../tests/allgamed
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn champion_id_from_both_raw_names() {
+        assert_eq!(champ_id("game_character_displayname_Jinx").as_deref(), Some("Jinx"));
+        // Seen in a real game: without this the player was "Séraphine", unknown everywhere, so no build and no shop plan.
+        assert_eq!(champ_id("Character_Seraphine_Name").as_deref(), Some("Seraphine"));
+        assert_eq!(champ_id("Séraphine"), None);
+    }
     #[test]
     fn parses_fixture() {
         let s = Snapshot::parse(&fixture()).unwrap();

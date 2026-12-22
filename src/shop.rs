@@ -31,6 +31,23 @@ fn class(d: &Data, champ: &str) -> &'static str {
     if has("Marksman") { "adc" } else if has("Mage") { "mage" } else if has("Tank") || has("Support") { "tank" } else { "bruiser" }
 }
 
+/// Sold for gold: in the shop, and not the free last step of a quest item (the support quest's, made from an item no one can buy).
+fn buyable(d: &Data, id: u32) -> bool {
+    d.items.get(&id).is_some_and(|x| x.shop && x.from.iter().all(|c| d.items.get(c).is_none_or(|c| c.shop)))
+}
+/// `item` is `part`, or was built from it.
+fn made_of(d: &Data, item: u32, part: u32) -> bool {
+    item == part || d.items.get(&item).is_some_and(|x| x.from.iter().any(|&c| made_of(d, c, part)))
+}
+/// Finished boots, upgraded ones included (some of those lose the "Boots" tag). 1001 is the plain pair everyone starts from.
+fn boots(d: &Data, id: u32) -> bool {
+    id != 1001 && d.items.get(&id).is_some_and(|x| x.tags.iter().any(|t| t == "Boots") || x.from.iter().any(|&c| boots(d, c)))
+}
+/// A step is behind the player once they own it, own something built from it (the Tear inside a Seraph's), or wear any finished boots.
+fn done(d: &Data, owned: &[u32], step: u32) -> bool {
+    owned.iter().any(|&o| made_of(d, o, step) || (boots(d, step) && boots(d, o)))
+}
+
 const ANTI_HEAL: &[u32] = &[3033, 3123, 3165, 3916, 6609, 3075, 3076];
 
 /// The item plan for this game: the build's core, adapted boots, then answers to the enemy team, then the usual late items.
@@ -43,7 +60,9 @@ pub fn plan(d: &Data, s: &Snapshot, b: &Build) -> Vec<Step> {
     let healers: Vec<&str> = enemies.iter().filter(|e| crate::coach::HEALERS.contains(&e.champ.as_str())).map(|e| e.champ.as_str()).collect();
     let mut steps: Vec<Step> = Vec::new();
     let push = |steps: &mut Vec<Step>, item: u32, why: Option<String>| {
-        if d.items.contains_key(&item) && !steps.iter().any(|x| x.item == item) { steps.push(Step { item, why }); }
+        // An item that only appears by transforming (Seraph's, Muramana): what the player buys is the one it comes from.
+        let item = d.items.get(&item).filter(|x| !x.shop && x.from.len() == 1).map(|x| x.from[0]).unwrap_or(item);
+        if buyable(d, item) && !steps.iter().any(|x| x.item == item) { steps.push(Step { item, why }); }
     };
     // Boots: Mercury against magic-heavy teams, Steelcaps against physical ones (marksmen keep their attack-speed boots).
     let boots = match (my_class, magic) {
@@ -71,7 +90,10 @@ pub fn plan(d: &Data, s: &Snapshot, b: &Build) -> Vec<Step> {
     if matches!(my_class, "adc" | "bruiser") && armor >= 4 { push(&mut steps, if my_class == "adc" { 3036 } else { 3071 }, Some(format!("ils empilent l'armure ({armor} objets)"))); }
     if my_class == "mage" && mr >= 4 { push(&mut steps, 3135, Some(format!("ils empilent la résistance magique ({mr} objets)"))); }
     // Then what players of this champion usually finish with.
-    for &i in &b.late { push(&mut steps, i, None); }
+    // Finished items only: a component listed there is a build stopped halfway, and a part of a planned item is bought with it.
+    for &i in &b.late {
+        if d.items.get(&i).is_some_and(|x| x.into.is_empty()) && !steps.iter().any(|x| made_of(d, x.item, i)) { push(&mut steps, i, None); }
+    }
     steps.truncate(8);
     steps
 }
@@ -99,8 +121,8 @@ fn missing(d: &Data, target: u32, pool: &mut Vec<u32>, out: &mut Vec<u32>) {
 /// What to buy now: finish the next item if the gold allows, else the most expensive pieces that fit.
 pub fn advise(d: &Data, plan: &[Step], owned: &[u32], gold: u32) -> Option<Advice> {
     let mut pool = owned.to_vec();
-    // Items of the plan already complete are skipped (and their parts reserved).
-    let mut todo = plan.iter().filter(|st| { if let Some(i) = pool.iter().position(|&x| x == st.item) { pool.remove(i); false } else { true } });
+    // Steps already behind the player are skipped (and those items not counted as parts of the next one).
+    let mut todo = plan.iter().filter(|st| { if let Some(i) = pool.iter().position(|&x| x == st.item) { pool.remove(i); } !done(d, owned, st.item) });
     let next = todo.next()?;
     let after: Vec<u32> = todo.take(3).map(|s| s.item).collect();
     let remaining = remaining_cost(d, next.item, &mut pool.clone());
@@ -174,5 +196,29 @@ mod tests {
         let poor = advise(&d, &p, &[], 100).unwrap();
         assert!(poor.buy.is_empty() && poor.short == 500);
         assert!(sentence(&d, &a, 2000).starts_with("Achète Épée + Cape (1900 po) pour Lame d'infini"));
+    }
+    #[test]
+    fn plan_skips_what_cannot_be_bought_and_advice_what_is_behind() {
+        let mut d = data();
+        let mut add = |id: u32, gold: u32, from: &[u32], tags: &str, shop: bool| { d.items.insert(id, Item { name: id.to_string(), gold, from: from.to_vec(), tags: vec![tags.into()], shop, ..Default::default() }); };
+        add(3867, 400, &[], "GoldPer", false);
+        add(3870, 400, &[3867], "Vision", true);
+        add(3070, 400, &[], "Mana", true);
+        add(3003, 2900, &[3070], "Mana", true);
+        add(3040, 2900, &[3003], "Mana", false);
+        add(3172, 1100, &[3006], "NonbootsMovement", true);
+        // The support quest's last step is picked for free: never a purchase.
+        let b = Build { core: vec![3070, 3031], boots: Some(3006), late: vec![3870], ..build() };
+        let p = plan(&d, &Snapshot::parse(&fixture()).unwrap(), &b);
+        assert!(!p.iter().any(|s| s.item == 3870));
+        // Builds list the Seraph's: the plan says the Archangel's, the one that is sold.
+        let seraph = plan(&d, &Snapshot::parse(&fixture()).unwrap(), &Build { core: vec![3040], ..build() });
+        assert_eq!(seraph[0].item, 3003);
+        // The Tear went into the Seraph's and the boots were upgraded: next is the Infinity Edge.
+        assert_eq!(advise(&d, &p, &[3040, 3172], 0).unwrap().target, 3031);
+        // Other boots than the plan's are boots all the same; the plain pair is not.
+        let boots_only = vec![Step { item: 3006, why: None }];
+        assert!(advise(&d, &boots_only, &[3172], 0).is_none());
+        assert!(advise(&d, &boots_only, &[1001], 0).is_some());
     }
 }

@@ -50,7 +50,10 @@ impl Data {
             let list = |k: &str| i[k].as_array().map(|a| a.iter().filter_map(|x| x.as_str().and_then(|s| s.parse().ok())).collect()).unwrap_or_default();
             // In the Summoner's Rift shop: purchasable, on map 11, and not a mode-only copy (those ids run past 100000).
             let shop = i["gold"]["purchasable"].as_bool().unwrap_or(false) && i["maps"]["11"].as_bool().unwrap_or(false) && id < 100_000 && i["inStore"].as_bool() != Some(false);
-            d.items.insert(id, Item { name: i["name"].as_str().unwrap_or("?").to_string(), gold: i["gold"]["total"].as_u64().unwrap_or(0) as u32, tags, desc: crate::library::strip_html(i["description"].as_str().unwrap_or("")), from: list("from"), into: list("into"), shop });
+            // Items that transform by themselves (Seraph's from Archangel's) name their origin apart.
+            let mut from: Vec<u32> = list("from");
+            if from.is_empty() { from.extend(i["specialRecipe"].as_u64().map(|x| x as u32)); }
+            d.items.insert(id, Item { name: i["name"].as_str().unwrap_or("?").to_string(), gold: i["gold"]["total"].as_u64().unwrap_or(0) as u32, tags, desc: crate::library::strip_html(i["description"].as_str().unwrap_or("")), from, into: list("into"), shop });
         }
         // Names only: a missing file leaves ids shown as numbers, never blocks the rest.
         if let Some(rr) = cached_json(&format!("runes-{loc}-{}.json", d.version), &format!("{base}/runesReforged.json"), DAY * 30) {
@@ -100,7 +103,7 @@ pub fn sample() -> Data {
     champ("Warwick", 19, &["Fighter", "Tank"], 9., 3.); champ("Vladimir", 8, &["Mage"], 2., 8.); champ("Caitlyn", 51, &["Marksman"], 8., 2.); champ("Soraka", 16, &["Support", "Mage"], 2., 7.);
     for (id, name, gold, tags) in [(3033, "Rappel mortel", 3000, "Damage,ArmorPenetration"), (3123, "Marque du bourreau", 800, "Damage"), (3140, "Ceinture de mercure", 1300, "SpellBlock"),
         (3036, "Salutations de Dominik", 3300, "ArmorPenetration"), (3031, "Lame d'infini", 3450, "Damage"), (3075, "Cotte épineuse", 2450, "Armor"), (3065, "Visage spirituel", 2700, "SpellBlock"), (1055, "Lame de Doran", 450, "Damage")] {
-        d.items.insert(id, Item { name: name.into(), gold, tags: tags.split(',').map(str::to_string).collect(), ..Default::default() });
+        d.items.insert(id, Item { name: name.into(), gold, tags: tags.split(',').map(str::to_string).collect(), shop: true, ..Default::default() });
     }
     d
 }
