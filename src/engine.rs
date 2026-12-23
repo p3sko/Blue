@@ -256,6 +256,8 @@ struct Game {
     boots: crate::shop::Boots,
     /// Times the player left the shop without an item they could afford: after two, it is unwanted, or owned where the game's data does not show it.
     left: std::collections::HashMap<u32, u8>,
+    /// The last purchase said on a death: the same one is not said again at the next.
+    told: String,
 }
 
 pub fn run(s: Shared, cmds: Receiver<Cmd>, voice: Sender<Say>) {
@@ -278,6 +280,7 @@ pub fn run(s: Shared, cmds: Receiver<Cmd>, voice: Sender<Say>) {
     let mut game: Option<Game> = None;
     let mut lcu: Option<Lcu> = None;
     let mut select_key = String::new();
+    let mut misses = 0;
     let mut imported = String::new();
     // Said once per session: full screen hides the bubbles.
     let mut warned_fullscreen = false;
@@ -290,8 +293,9 @@ pub fn run(s: Shared, cmds: Receiver<Cmd>, voice: Sender<Say>) {
         let mut pause = Duration::from_secs(2);
         if let Some(mut snap) = live().as_ref().and_then(Snapshot::parse) {
             pause = Duration::from_secs(1);
+            misses = 0;
             if game.is_none() { let mut st = lock(&s); st.recent.clear(); st.series.clear(); st.skill_order.clear(); st.shop = None; }
-            let g = game.get_or_insert_with(|| Game { announcer: Announcer::default(), coach: Coach::default(), build: None, build_retry: 0., seen: 0, logged_me: false, fetched: Default::default(), was_dead: false, finish_said: Default::default(), can_finish_since: None, last_level: 0, next_sample: 0. , part_said: Default::default(), can_part_since: None, boots: Default::default(), left: Default::default() });
+            let g = game.get_or_insert_with(|| Game { announcer: Announcer::default(), coach: Coach::default(), build: None, build_retry: 0., seen: 0, logged_me: false, fetched: Default::default(), was_dead: false, finish_said: Default::default(), can_finish_since: None, last_level: 0, next_sample: 0. , part_said: Default::default(), can_part_since: None, boots: Default::default(), left: Default::default(), told: String::new() });
             g.boots.restore(&data, &mut snap, g.build.as_ref().and_then(|b| b.boots));
             let me = snap.my().cloned();
             if g.build.is_none() && snap.time >= g.build_retry {
@@ -347,7 +351,8 @@ pub fn run(s: Shared, cmds: Receiver<Cmd>, voice: Sender<Say>) {
                 if set.items && !set.focus {
                     if let Some(a) = &advice {
                         let icons: Vec<Icon> = if a.finish { vec![Icon::Item(a.target)] } else { a.buy.iter().chain(std::iter::once(&a.target)).map(|&i| Icon::Item(i)).collect() };
-                        if me.dead && !g.was_dead && (a.finish || !a.buy.is_empty()) { notify(&s, &voice, crate::shop::sentence(&data, a), Kind::Item, icons.clone()); }
+                        let line = crate::shop::sentence(&data, a);
+                        if me.dead && !g.was_dead && (a.finish || !a.buy.is_empty()) && g.told != line { g.told = line.clone(); notify(&s, &voice, line, Kind::Item, icons.clone()); }
                         // Alive with enough gold for 20 s: once per item, the player picks when to go back.
                         if a.finish && !me.dead {
                             let since = *g.can_finish_since.get_or_insert(snap.time);
@@ -381,6 +386,9 @@ pub fn run(s: Shared, cmds: Receiver<Cmd>, voice: Sender<Say>) {
                 st.series.push((snap.time, value(true), value(false), cs));
             }
             wake();
+        } else if game.is_some() && misses < 4 {
+            // One slow answer is not the end of the game: ending it here would say every notice again.
+            misses += 1;
         } else {
             if game.take().is_some() {
                 // The game just ended: a recap from its last read, and the profile refreshed a minute later (LP, history).
@@ -501,5 +509,61 @@ mod tests {
     fn selection_ends_with_the_lobby_or_the_end_screen() {
         for p in ["ChampSelect", "GameStart", "InProgress", "Reconnect"] { assert!(!super::selection_over(p), "{p}"); }
         for p in ["None", "Lobby", "Matchmaking", "EndOfGame"] { assert!(super::selection_over(p), "{p}"); }
+    }
+
+    /// A whole bottom lane game through the real engine, with today's item data and build: once the quest hides the boots, nothing speaks of boots again.
+    /// Needs the network, about 40 s: `cargo test boots_stay_quiet -- --ignored --nocapture`, with APPDATA set to a scratch folder.
+    #[test]
+    #[ignore]
+    fn boots_stay_quiet_for_a_whole_game() {
+        use super::*;
+        use std::io::{Read, Write};
+        // Game time, gold, alive, items; None: the game does not answer.
+        let (doran, plain, zerk, pick) = (1055u32, 1001u32, 3006u32, 1037u32);
+        let mut game: Vec<Option<(f32, f32, bool, Vec<u32>)>> = vec![
+            Some((600., 900., true, vec![doran, plain])), Some((601., 100., true, vec![doran, zerk])), Some((900., 100., true, vec![doran, zerk, pick])),
+            // The quest ends on a kill.
+            Some((901., 780., true, vec![doran, pick])), None,
+        ];
+        for i in 0..5 { let t = 950. + 100. * i as f32; for (dt, alive) in [(0., true), (25., true), (50., false), (75., true)] { game.push(Some((t + dt, 1500., alive, vec![doran, pick]))); } }
+        let turns = game.len();
+        let door = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        std::env::set_var("BLUE_LIVE", format!("http://{}/", door.local_addr().unwrap()));
+        let served = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = served.clone();
+        std::thread::spawn(move || for turn in 0.. {
+            let (mut c, _) = door.accept().unwrap();
+            let _ = c.read(&mut [0; 4096]);
+            count.store(turn, Ordering::Relaxed);
+            let Some((time, gold, alive, items)) = game[turn.min(turns - 1)].clone() else { continue };
+            let mut v = crate::game::fixture();
+            v["gameData"]["gameTime"] = time.into();
+            v["activePlayer"]["currentGold"] = gold.into();
+            let me = v["allPlayers"].as_array_mut().unwrap().iter_mut().find(|p| p["championName"] == "Jinx").unwrap();
+            me["isDead"] = (!alive).into();
+            me["items"] = items.iter().map(|i| serde_json::json!({ "itemID": i })).collect::<Vec<_>>().into();
+            let body = v.to_string();
+            let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        });
+        let shared: Shared = Arc::new(Mutex::new(State::default()));
+        lock(&shared).settings = crate::settings::Settings { voice: true, ..Default::default() };
+        let (_cmds, orders) = std::sync::mpsc::channel();
+        let (voice, said) = std::sync::mpsc::channel();
+        let worker = shared.clone();
+        std::thread::spawn(move || run(worker, orders, voice));
+        let (mut wrong, mut lines) = (Vec::new(), Vec::new());
+        let until = Instant::now() + Duration::from_secs(90);
+        while served.load(Ordering::Relaxed) < turns && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(100));
+            let (turn, st) = (served.load(Ordering::Relaxed), lock(&shared));
+            let Some(d) = st.data.clone() else { continue };
+            let shoes: Vec<String> = d.items.values().filter(|i| i.gold >= 900 && (i.tags.iter().any(|t| t == "Boots") || i.from.contains(&3006))).map(|i| i.name.clone()).collect();
+            if turn >= 5 { if let Some((plan, _)) = &st.shop { for p in plan { let n = d.item_name(p.item); if shoes.contains(&n) { wrong.push(format!("plan: {n}")); } } } }
+            drop(st);
+            for l in said.try_iter() { if let Say::Line(l) = l { println!("[{turn}] {l}"); if turn >= 5 && shoes.iter().any(|n| l.contains(n)) { wrong.push(l.clone()); } lines.push(l); } }
+        }
+        wrong.dedup();
+        assert!(served.load(Ordering::Relaxed) >= turns && lock(&shared).shop.is_some() && !lines.is_empty(), "the game was not played");
+        assert!(wrong.is_empty(), "{wrong:?}");
     }
 }

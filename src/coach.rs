@@ -67,6 +67,9 @@ fn icons(d: &Data, champs: &[String], items: &[u32]) -> Vec<Icon> {
     champs.iter().take(3).map(|c| Icon::Champ(c.clone())).chain(items.iter().filter(|i| d.items.contains_key(i)).map(|&i| Icon::Item(i))).collect()
 }
 
+/// The items of a tip the player can still use: not one they have, nor boots over their boots.
+fn open(d: &Data, me: &crate::game::Player, ids: &[u32]) -> Vec<u32> { ids.iter().copied().filter(|&i| !crate::shop::done(d, &me.items, i)).collect() }
+
 fn names(d: &Data, ids: &[u32]) -> String {
     let n: Vec<String> = ids.iter().filter(|i| d.items.contains_key(i)).map(|&i| d.item_name(i)).collect();
     match n.len() { 0 => String::new(), 1 => n[0].clone(), _ => format!("{} ou {}", n[..n.len() - 1].join(", "), n[n.len() - 1]) }
@@ -116,8 +119,8 @@ impl Coach {
         // Their damage mix, for the defensive slot.
         if min >= 8. && enemies.len() == 5 {
             let magic: f32 = enemies.iter().map(|e| d.magic_share(&e.champ)).sum::<f32>() / 5.;
-            if magic >= 0.58 { self.once(&mut out, "mixap", format!("Dégâts adverses : {:.0} % magiques. Défense utile : résistance magique.", magic * 100.), icons(d, &[], &[3065, 3102, 3111])); }
-            if magic <= 0.32 { self.once(&mut out, "mixad", format!("Dégâts adverses : {:.0} % physiques. Défense utile : armure.", (1. - magic) * 100.), icons(d, &[], &[3075, 3047, 3157])); }
+            if magic >= 0.58 { self.once(&mut out, "mixap", format!("Dégâts adverses : {:.0} % magiques. Défense utile : résistance magique.", magic * 100.), icons(d, &[], &open(d, &me, &[3065, 3102, 3111]))); }
+            if magic <= 0.32 { self.once(&mut out, "mixad", format!("Dégâts adverses : {:.0} % physiques. Défense utile : armure.", (1. - magic) * 100.), icons(d, &[], &open(d, &me, &[3075, 3047, 3157]))); }
         }
 
         // Resistances they stack, read from the items the scoreboard shows.
@@ -174,7 +177,8 @@ impl Coach {
                     *k += 1;
                     if *k == 2 {
                         let magic = d.magic_share(&killer.champ) >= 0.5;
-                        let opts = defensive(my_class, magic);
+                        let opts = &open(d, &me, defensive(my_class, magic))[..];
+                        if opts.is_empty() { continue; }
                         self.once(&mut out, &format!("death{}", killer.champ), format!("2 morts contre {}, dégâts {}. Défense : {}.", d.champ_name(&killer.champ), if magic { "magiques" } else { "physiques" }, names(d, opts)), icons(d, &[killer.champ.clone()], opts));
                     }
                 }

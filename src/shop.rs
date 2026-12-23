@@ -49,47 +49,31 @@ pub fn done(d: &Data, owned: &[u32], step: u32) -> bool {
 }
 
 /// The bottom lane's finished quest moves the boots to a slot of their own, which the game's data leaves out
-/// (RiotGames/developer-relations#1238): they look sold. This remembers them for the whole game, one per game.
+/// (RiotGames/developer-relations#1238): they look sold, and those bought afterwards never show. This remembers them, one per game.
+/// Gold cannot tell a sale from a quest ended on a kill, so in doubt the boots are worn: a missing advice is better than a wrong one all game.
 #[derive(Default)]
-pub struct Boots { worn: std::collections::HashMap<String, u32>, last: Option<(i64, Vec<u32>)> }
+pub struct Boots(std::collections::HashMap<String, u32>);
 
 impl Boots {
-    /// Puts the hidden boots back among their owner's items. `usual` is the build's pair, to settle between pairs of the same price.
+    /// Puts the hidden boots back among their owner's items. `usual` is the build's pair, for boots that were never seen.
     pub fn restore(&mut self, d: &Data, s: &mut Snapshot, usual: Option<u32>) {
-        let gold = s.gold as i64;
-        let price = |i: u32| d.items.get(&i).map(|x| x.gold).unwrap_or(0) as i64;
-        let pair = |i: &u32| *i == 1001 || boots(d, *i);
-        let mine = s.my().filter(|m| m.position == "BOTTOM").map(|m| (m.champ.clone() + &m.team, m.items.clone()));
-        if let Some((key, now)) = &mine {
-            let worth = |v: &[u32]| v.iter().map(|&i| price(i)).sum::<i64>();
-            match &self.last {
-                // Blue started late in the game: no boots at that point means hidden ones, better than asking for them until the end.
-                None => if s.time >= 720. && worth(now) >= 3000 && !now.iter().any(pair) { self.worn.insert(key.clone(), usual.unwrap_or(3006)); },
-                Some((had, before)) if !now.iter().any(pair) => {
-                    let old = before.iter().copied().find(pair);
-                    // Really sold (or undone): most of their price came back. The quest itself gives 300.
-                    if old.is_some_and(|o| price(o) >= 700 && (gold - had) * 10 >= price(o) * 6) { self.worn.remove(key); }
-                    // Bought straight into the hidden slot: gold left that no visible item explains. Not while something else was sold.
-                    let kept = before.iter().all(|&b| price(b) <= 150 || pair(&b) || now.iter().any(|&n| made_of(d, n, b)));
-                    let hole = had - gold - (worth(now) - worth(before));
-                    let worn = self.worn.get(key).copied();
-                    if old.is_none() && kept && worn.is_none_or(|w| w == 1001) {
-                        let gap = |i: u32| (remaining_cost(d, i, &mut worn.into_iter().collect()) as i64 - hole).abs();
-                        let new = d.items.keys().copied().filter(|i| pair(i) && Some(*i) != worn && buyable(d, *i) && gap(*i) <= 60).min_by_key(|&i| (Some(i) != usual, gap(i), i));
-                        if let Some(i) = new { self.worn.insert(key.clone(), i); }
-                    }
-                }
-                _ => {}
-            }
-            self.last = Some((gold, now.clone()));
-        }
-        for p in s.players.iter_mut().filter(|p| p.position == "BOTTOM") {
+        let usual = usual.unwrap_or(3006);
+        for (n, p) in s.players.iter_mut().enumerate() {
+            // Some games give no position: there, anyone may be the bottom laner.
+            let bottom = p.position == "BOTTOM" || (!["TOP", "JUNGLE", "MIDDLE", "UTILITY"].contains(&p.position.as_str()) && ["CLASSIC", "SWIFTPLAY"].contains(&s.mode.as_str()));
+            if !bottom { continue; }
             let key = p.champ.clone() + &p.team;
-            match p.items.iter().copied().find(pair) {
-                Some(i) => { self.worn.insert(key, i); }
-                // First, so that the ward is what a full row of seven leaves out.
-                None => if let Some(&i) = self.worn.get(&key) { p.items.insert(0, i); },
-            }
+            if let Some(&i) = p.items.iter().find(|&&i| i == 1001 || boots(d, i)) { self.0.insert(key, i); continue; }
+            // Too early for the quest: really sold, or the purchase undone.
+            if s.time < 540. { self.0.remove(&key); continue; }
+            let hidden = match self.0.get(&key) {
+                // The plain pair may have been upgraded since, out of sight.
+                Some(1001) if s.me == Some(n) => Some(usual),
+                Some(&i) => Some(i),
+                None => (s.me == Some(n) && s.time >= 720.).then_some(usual),
+            };
+            // First, so that the ward is what a full row of seven leaves out.
+            if let Some(i) = hidden { p.items.insert(0, i); }
         }
     }
 }
@@ -396,19 +380,16 @@ mod tests {
                 (worn, plan(&d, &s, &build()).iter().any(|x| x.item == 3006))
             }).last().unwrap()
         };
-        // The quest ends (+300): still worn, and not offered again.
+        // The quest ends, alone (+300) or on a kill with a wave (+680): still worn, and not offered again.
         assert_eq!(run(&[(900., 100., &[3006, 1037]), (901., 402., &[1037]), (990., 700., &[1037])]), (Some(3006), false));
-        // Sold: 70 % of the price came back.
-        assert_eq!(run(&[(900., 100., &[3006, 1037]), (901., 872., &[1037])]), (None, true));
-        // Bought into the hidden slot, alone, with something else, or from the plain pair.
-        assert_eq!(run(&[(900., 1500., &[1037]), (901., 402., &[1037])]), (Some(3006), false));
-        assert_eq!(run(&[(900., 3000., &[1037]), (901., 602., &[1037, 1038])]), (Some(3006), false));
-        assert_eq!(run(&[(900., 100., &[1001]), (901., 400., &[]), (950., 900., &[]), (951., 102., &[])]), (Some(3006), false));
-        // A visible purchase, or an item sold for another, is not a pair of boots.
-        assert_eq!(run(&[(900., 1500., &[]), (901., 202., &[1038])]), (None, true));
-        assert_eq!(run(&[(500., 100., &[9001]), (501., 900., &[1038])]), (None, true));
-        // Blue opened late in the game: no boots in sight means hidden ones; early, it means none.
-        assert_eq!(run(&[(1500., 100., &[9001])]), (Some(3006), false));
+        assert_eq!(run(&[(900., 100., &[3006, 1037]), (901., 780., &[1037]), (990., 900., &[1037])]), (Some(3006), false));
+        // The plain pair goes in the hidden slot and is upgraded there, while another item is sold.
+        assert_eq!(run(&[(700., 100., &[1001, 9001]), (701., 400., &[9001]), (990., 900., &[1037])]), (Some(3006), false));
+        // Bought after the quest, or Blue opened late: never seen, so taken as worn.
+        assert_eq!(run(&[(1000., 1500., &[1037]), (1001., 402., &[1037])]), (Some(3006), false));
+        // Before any quest can end: sold or undone, and offered again; seen again once bought.
+        assert_eq!(run(&[(300., 100., &[3006]), (301., 872., &[]), (600., 900., &[])]), (None, true));
         assert_eq!(run(&[(300., 100., &[1037])]), (None, true));
+        assert_eq!(run(&[(300., 1200., &[1037]), (301., 100., &[1037, 3006])]), (Some(3006), false));
     }
 }
